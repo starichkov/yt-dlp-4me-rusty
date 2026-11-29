@@ -363,7 +363,6 @@ pub fn process_queue(
     let mut bad = Vec::new();
     let mut skipped = Vec::new();
     let mut processed = HashSet::new();
-    let mut moves = Vec::new();
     for link in links {
         if !processed.insert(link.clone()) {
             continue;
@@ -378,14 +377,13 @@ pub fn process_queue(
                 ok.push(link.clone());
             }
             if mode != Mode::Verify {
-                moves.push((link, Section::Downloaded));
+                apply_queue_moves(&file, source, &[(link.clone(), Section::Downloaded)])?;
             }
         } else {
             bad.push(link.clone());
-            moves.push((link, Section::Failed));
+            apply_queue_moves(&file, source, &[(link.clone(), Section::Failed)])?;
         }
     }
-    apply_queue_moves(&file, source, &moves)?;
     Ok((ok, bad, skipped))
 }
 
@@ -535,6 +533,14 @@ mod tests {
         let moves = [("https://example.com/video".to_owned(), Section::Downloaded)];
 
         assert!(apply_queue_moves(&path, Section::Other, &moves).is_ok());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn empty_queue_moves_are_ignored() {
+        let path = temp_path("empty-moves.txt");
+
+        assert!(apply_queue_moves(&path, Section::Pending, &[]).is_ok());
         assert!(!path.exists());
     }
 

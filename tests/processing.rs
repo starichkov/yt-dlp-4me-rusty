@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use yt_dlp_4me_rusty::{Mode, cleanup_queue, download_video, parse_text, process_queue};
 
@@ -70,6 +71,53 @@ fn redownload_mode_processes_plain_text_redownload_state() {
         companion_path(&queue, "done"),
         executable,
     ] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn persists_each_download_before_processing_the_next_link() {
+    let queue = temp_file(
+        "## Not downloaded yet\n- https://example.com/first\n- https://example.com/second\n",
+    );
+    let output = temp_path("yt-dlp-incremental-output", "dir");
+    let executable = temp_path("yt-dlp-incremental", "sh");
+    let second_started = temp_path("yt-dlp-incremental-second", "txt");
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\ncase \"$5\" in\n  *first) exit 0 ;;\n  *second) printf started > '{}' ; sleep 2 ;;\nesac\n",
+            second_started.display()
+        ),
+    );
+
+    let queue_for_thread = queue.clone();
+    let output_for_thread = output.clone();
+    let executable_for_thread = executable.clone();
+    let processing = thread::spawn(move || {
+        process_queue(
+            &queue_for_thread,
+            &output_for_thread,
+            Mode::Download,
+            &executable_for_thread,
+        )
+    });
+
+    for _ in 0..200 {
+        if second_started.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(second_started.exists(), "second download did not start");
+
+    let contents = fs::read_to_string(&queue).unwrap();
+    assert!(contents.contains("## Downloaded\n- https://example.com/first"));
+    assert!(contents.contains("## Not downloaded yet\n- https://example.com/second"));
+
+    processing.join().unwrap().unwrap();
+    for path in [queue, executable, second_started] {
         let _ = fs::remove_file(path);
     }
     let _ = fs::remove_dir_all(output);
