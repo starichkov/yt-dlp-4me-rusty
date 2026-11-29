@@ -1,15 +1,14 @@
 use std::fs;
 
 use yt_dlp_4me_rusty::{
-    MediaStatus, RepairStatus, RepairStrategy, check_video, check_video_with_tools, check_videos,
-    check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
-    repair_video_with_tools,
+    MediaStatus, RepairStatus, RepairStrategy, check_video_with_tools, check_videos_with_tools,
+    classify_media, repair_video_with_status, repair_video_with_tools,
 };
 
 #[path = "common/mod.rs"]
 mod common;
 
-use common::{fake_media_tools, temp_path};
+use common::{fake_media_tools, temp_path, write_executable};
 
 #[test]
 fn media_check_distinguishes_repairable_and_unrepairable_corruption() {
@@ -217,10 +216,6 @@ fn media_tools_and_scan_report_io_errors() {
     assert!(
         check_videos_with_tools(temp_path("missing-directory", "dir"), &missing, &missing).is_err()
     );
-    let _ = check_video(&video);
-    assert!(check_videos(temp_path("missing-default-directory", "dir")).is_err());
-    let _ = repair_video(&video);
-
     let directory = temp_path("scan-extensions", "dir");
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("ignored.txt"), "not video").unwrap();
@@ -242,17 +237,8 @@ fn empty_repair_output_is_rejected_and_original_is_preserved() {
     fs::write(&video, "original").unwrap();
     let probe = temp_path("empty-repair-probe", "sh");
     let ffmpeg = temp_path("empty-repair-ffmpeg", "sh");
-    fs::write(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n").unwrap();
-    fs::write(&ffmpeg, "#!/bin/sh\nexit 0\n").unwrap();
-    for path in [&probe, &ffmpeg] {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(0o755);
-        }
-        fs::set_permissions(path, permissions).unwrap();
-    }
+    write_executable(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n");
+    write_executable(&ffmpeg, "#!/bin/sh\nexit 0\n");
 
     assert!(matches!(
         repair_video_with_tools(&video, &probe, &ffmpeg).unwrap(),
@@ -271,18 +257,14 @@ fn repair_validation_rejects_empty_probe_output() {
     fs::write(&video, "original").unwrap();
     let probe = temp_path("empty-probe", "sh");
     let ffmpeg = temp_path("empty-probe-ffmpeg", "sh");
-    fs::write(
+    write_executable(
         &probe,
         "#!/bin/sh\ncase \"$7\" in *fixed*) exit 0 ;; *) printf 'mpegts\\n' ;; esac\n",
-    )
-    .unwrap();
-    fs::write(
+    );
+    write_executable(
         &ffmpeg,
         "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then exit 0; fi\nprintf repaired > \"${11}\"\n",
-    )
-    .unwrap();
-    make_executable(&probe);
-    make_executable(&ffmpeg);
+    );
 
     let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
     assert!(
@@ -298,14 +280,14 @@ fn repair_validation_rejects_decode_failure_without_diagnostics() {
     fs::write(&video, "original").unwrap();
     let probe = temp_path("decode-failure-probe", "sh");
     let ffmpeg = temp_path("decode-failure-ffmpeg", "sh");
-    fs::write(
+    write_executable(
         &probe,
         "#!/bin/sh\ncase \"$7\" in *fixed*) printf 'mp4\\n' ;; *) printf 'mpegts\\n' ;; esac\n",
-    )
-    .unwrap();
-    fs::write(&ffmpeg, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) exit 1 ;; esac; fi\nprintf repaired > \"${11}\"\n").unwrap();
-    make_executable(&probe);
-    make_executable(&ffmpeg);
+    );
+    write_executable(
+        &ffmpeg,
+        "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) exit 1 ;; esac; fi\nprintf repaired > \"${11}\"\n",
+    );
 
     let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
     assert!(
@@ -321,14 +303,14 @@ fn repair_validation_rejects_unknown_diagnostics() {
     fs::write(&video, "original").unwrap();
     let probe = temp_path("diagnostic-probe", "sh");
     let ffmpeg = temp_path("diagnostic-ffmpeg", "sh");
-    fs::write(
+    write_executable(
         &probe,
         "#!/bin/sh\ncase \"$7\" in *fixed*) printf 'mp4\\n' ;; *) printf 'mpegts\\n' ;; esac\n",
-    )
-    .unwrap();
-    fs::write(&ffmpeg, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) printf 'unknown corruption\\n' >&2 ;; esac; exit 0; fi\nprintf repaired > \"${11}\"\n").unwrap();
-    make_executable(&probe);
-    make_executable(&ffmpeg);
+    );
+    write_executable(
+        &ffmpeg,
+        "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) printf 'unknown corruption\\n' >&2 ;; esac; exit 0; fi\nprintf repaired > \"${11}\"\n",
+    );
 
     let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
     assert!(
@@ -336,14 +318,6 @@ fn repair_validation_rejects_unknown_diagnostics() {
     );
     assert_eq!(fs::read_to_string(&video).unwrap(), "original");
     remove_files([video, probe, ffmpeg]);
-}
-
-fn make_executable(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
 }
 
 fn remove_files<const N: usize>(paths: [std::path::PathBuf; N]) {

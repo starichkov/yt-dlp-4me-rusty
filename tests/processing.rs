@@ -7,7 +7,7 @@ use yt_dlp_4me_rusty::{Mode, cleanup_queue, download_video, parse_text, process_
 #[path = "common/mod.rs"]
 mod common;
 
-use common::{companion_path, fake_downloader, temp_file, temp_path};
+use common::{companion_path, fake_downloader, temp_file, temp_path, write_executable};
 
 #[test]
 fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
@@ -15,21 +15,13 @@ fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
     let output = temp_path("yt-dlp-redownload-output", "dir");
     let arguments = temp_path("yt-dlp-redownload-arguments", "txt");
     let executable = temp_path("yt-dlp-redownload", "sh");
-    fs::write(
+    write_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
             arguments.display()
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&executable).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(0o755);
-        fs::set_permissions(&executable, permissions).unwrap();
-    }
+    );
 
     let result = process_queue(&queue, &output, Mode::Redownload, &executable).unwrap();
 

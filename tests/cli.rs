@@ -17,7 +17,7 @@ fn unique_path(prefix: &str) -> PathBuf {
 
 fn fake_downloader(success: bool) -> PathBuf {
     let path = unique_path("yt-dlp-cli-fake");
-    fs::write(
+    write_executable(
         &path,
         format!(
             "#!/bin/sh\nprintf '%s\\n' '{}'\nexit {}\n",
@@ -28,31 +28,32 @@ fn fake_downloader(success: bool) -> PathBuf {
             },
             if success { 0 } else { 1 }
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&path).unwrap().permissions();
-    use std::os::unix::fs::PermissionsExt;
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).unwrap();
+    );
     path
 }
 
 fn fake_media_tools() -> (PathBuf, PathBuf) {
     let probe = unique_path("yt-dlp-cli-ffprobe");
     let ffmpeg = unique_path("yt-dlp-cli-ffmpeg");
-    fs::write(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n").unwrap();
-    fs::write(
+    write_executable(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n");
+    write_executable(
         &ffmpeg,
         "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then exit 0; fi\nprintf repaired > \"${11}\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    for path in [&probe, &ffmpeg] {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).unwrap();
-    }
+    );
     (probe, ffmpeg)
+}
+
+fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
+    let temporary = path.with_file_name(format!(
+        ".{}.writing",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    fs::write(&temporary, contents).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&temporary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&temporary, permissions).unwrap();
+    fs::rename(temporary, path).unwrap();
 }
 
 fn run_cli(args: &[&Path]) -> Output {
@@ -139,7 +140,7 @@ fn repair_media_reports_each_result() {
     for name in ["ok.mp4", "repair.mp4", "unrepairable.mp4", "failed.mp4"] {
         fs::write(output.join(name), format!("original {name}")).unwrap();
     }
-    fs::write(
+    write_executable(
         &ffprobe,
         r#"#!/bin/sh
 case "$7" in
@@ -147,9 +148,8 @@ case "$7" in
   *) printf 'mpegts\n' ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::write(
+    );
+    write_executable(
         &ffmpeg,
         r#"#!/bin/sh
 if [ "$1" = "-v" ]; then
@@ -163,14 +163,7 @@ case "$6" in
   *) printf repaired > "${11}" ;;
 esac
 "#,
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    for path in [&ffprobe, &ffmpeg] {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).unwrap();
-    }
+    );
 
     let result = run_cli(&[
         &queue,
@@ -248,14 +241,8 @@ fn reports_media_repair_tool_failure() {
     fs::write(&queue, "## Not downloaded yet\n").unwrap();
     fs::create_dir_all(&output).unwrap();
     fs::write(output.join("video.mp4"), "input").unwrap();
-    fs::write(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n").unwrap();
-    fs::write(&ffmpeg, "#!/bin/sh\nrm -f \"$0\"\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    for path in [&probe, &ffmpeg] {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).unwrap();
-    }
+    write_executable(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n");
+    write_executable(&ffmpeg, "#!/bin/sh\nrm -f \"$0\"\nexit 0\n");
 
     let result = run_cli(&[
         &queue,
@@ -285,15 +272,10 @@ fn reports_queue_processing_failure_after_cleanup() {
         "## Not downloaded yet\n- https://example.com/video\n",
     )
     .unwrap();
-    fs::write(
+    write_executable(
         &executable,
         format!("#!/bin/sh\nrm -f '{}'\nexit 0\n", queue.display()),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let mut permissions = fs::metadata(&executable).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&executable, permissions).unwrap();
+    );
 
     let result = run_cli(&[&queue, &output, Path::new("--yt-dlp-path"), &executable]);
 

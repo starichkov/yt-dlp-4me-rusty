@@ -58,16 +58,14 @@ pub fn companion_path(path: &Path, state: &str) -> PathBuf {
 
 pub fn fake_downloader(output: &str, success: bool) -> PathBuf {
     let path = temp_path("yt-dlp-fake", "sh");
-    fs::write(
+    write_executable(
         &path,
         format!(
             "#!/bin/sh\nprintf '%s\\n' '{}'\nexit {}\n",
             output,
             if success { 0 } else { 1 }
         ),
-    )
-    .unwrap();
-    make_executable(&path);
+    );
     path
 }
 
@@ -78,23 +76,30 @@ pub fn fake_media_tools(
 ) -> (PathBuf, PathBuf) {
     let probe = temp_path("ffprobe-fake", "sh");
     let ffmpeg = temp_path("ffmpeg-fake", "sh");
-    fs::write(
+    write_executable(
         &probe,
         format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", probe_output),
-    )
-    .unwrap();
-    fs::write(
+    );
+    write_executable(
         &ffmpeg,
         format!(
             "#!/bin/sh\nif [ \"$7\" = \"-\" ]; then printf '%s' '{}' >&2; exit {}; fi\nprintf repaired > \"${{11}}\"\n",
             decode_output,
             if decode_success { 0 } else { 1 }
         ),
-    )
-    .unwrap();
-    make_executable(&probe);
-    make_executable(&ffmpeg);
+    );
     (probe, ffmpeg)
+}
+
+pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
+    let temporary = path.with_file_name(format!(
+        ".{}.writing-{}",
+        path.file_name().unwrap().to_string_lossy(),
+        TEMP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&temporary, contents).unwrap();
+    make_executable(&temporary);
+    fs::rename(temporary, path).unwrap();
 }
 
 fn make_executable(path: &Path) {
