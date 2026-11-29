@@ -128,6 +128,90 @@ fn media_check_can_run_without_processing_the_queue() {
 }
 
 #[test]
+fn repair_media_reports_each_result() {
+    let queue = unique_path("yt-dlp-cli-repair-media-queue");
+    let output = unique_path("yt-dlp-cli-repair-media-output");
+    let ffprobe = unique_path("yt-dlp-cli-repair-media-ffprobe");
+    let ffmpeg = unique_path("yt-dlp-cli-repair-media-ffmpeg");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(&queue, "## Not downloaded yet\n").unwrap();
+    for name in ["ok.mp4", "repair.mp4", "unrepairable.mp4", "failed.mp4"] {
+        fs::write(output.join(name), format!("original {name}")).unwrap();
+    }
+    fs::write(
+        &ffprobe,
+        r#"#!/bin/sh
+case "$7" in
+  *ok.mp4|*fixed-*.mp4) printf 'mp4\n' ;;
+  *) printf 'mpegts\n' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &ffmpeg,
+        r#"#!/bin/sh
+if [ "$1" = "-v" ]; then
+  case "$4" in
+    *unrepairable.mp4) printf 'non-existing pps\n' >&2 ;;
+  esac
+  exit 0
+fi
+case "$6" in
+  *failed.mp4) exit 0 ;;
+  *) printf repaired > "${11}" ;;
+esac
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for path in [&ffprobe, &ffmpeg] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--repair-media"),
+        Path::new("--ffprobe-path"),
+        &ffprobe,
+        Path::new("--ffmpeg-path"),
+        &ffmpeg,
+    ]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+
+    assert!(result.status.success());
+    assert!(stdout.contains("OK: "));
+    assert!(stdout.contains("REPAIRED: "));
+    assert!(stdout.contains("UNREPAIRABLE: "));
+    assert!(stdout.contains("FAILED: "));
+    assert!(stdout.contains("Media summary: 1 OK, 1 repaired, 2 needing attention."));
+    assert_eq!(
+        fs::read_to_string(output.join("repair.mp4")).unwrap(),
+        "repaired"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("unrepairable.mp4")).unwrap(),
+        "original unrepairable.mp4"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("failed.mp4")).unwrap(),
+        "original failed.mp4"
+    );
+    assert_eq!(
+        fs::read_to_string(&queue).unwrap(),
+        "## Not downloaded yet\n"
+    );
+
+    for path in [queue, ffprobe, ffmpeg] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn downloads_pending_link_and_creates_output_directory() {
     let queue = unique_path("yt-dlp-cli-queue");
     let output = unique_path("yt-dlp-cli-output");
