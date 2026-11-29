@@ -14,6 +14,10 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 
+[[bench]]
+name = "queue_processing"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

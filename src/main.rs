@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use yt_dlp_4me_rusty::{
     MediaStatus, Mode, RepairStatus, check_videos_with_tools, cleanup_queue, expand_path,
-    process_queue, repair_video_with_tools,
+    process_queue, repair_video_with_status,
 };
 
 fn main() {
@@ -106,7 +106,12 @@ fn process_media(
                 println!("UNREPAIRABLE: {} ({})", path.display(), issue.reason());
             }
             MediaStatus::NeedsRepair(issue) if repair => {
-                match repair_video_with_tools(&path, ffprobe, ffmpeg)? {
+                match repair_video_with_status(
+                    &path,
+                    MediaStatus::NeedsRepair(issue.clone()),
+                    ffprobe,
+                    ffmpeg,
+                )? {
                     RepairStatus::Repaired => {
                         repaired += 1;
                         println!("REPAIRED: {} ({})", path.display(), issue.reason());

@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::media_rules::{
     classify_media as classify_media_result, diagnostics_are_valid_after_repair,
@@ -71,6 +72,7 @@ pub enum RepairStatus {
 }
 
 const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "mkv", "ts", "webm", "mov", "avi"];
+static REPAIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Checks one media file using the supplied `ffprobe` and `ffmpeg` executables.
 pub fn check_video(path: impl AsRef<Path>) -> std::io::Result<MediaStatus> {
@@ -163,6 +165,17 @@ pub fn repair_video_with_tools(
 ) -> std::io::Result<RepairStatus> {
     let path = path.as_ref();
     let status = check_video_with_tools(path, ffprobe, ffmpeg)?;
+    repair_video_with_status(path, status, ffprobe, ffmpeg)
+}
+
+/// Repairs a file using a previously collected media check result.
+pub fn repair_video_with_status(
+    path: impl AsRef<Path>,
+    status: MediaStatus,
+    ffprobe: &Path,
+    ffmpeg: &Path,
+) -> std::io::Result<RepairStatus> {
+    let path = path.as_ref();
     let MediaStatus::NeedsRepair(issue) = status else {
         return Ok(match status {
             MediaStatus::Ok => RepairStatus::Failed("file does not need repair".into()),
@@ -185,8 +198,11 @@ pub fn repair_video_with_tools(
         .and_then(|value| value.to_str())
         .unwrap_or("video");
     let temporary = path.with_file_name(format!(
-        "{}.fixed.{extension}",
-        path.file_stem().unwrap_or_default().to_string_lossy()
+        ".{}.fixed-{}-{}.{}",
+        path.file_stem().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        REPAIR_COUNTER.fetch_add(1, Ordering::Relaxed),
+        extension,
     ));
     let result = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])

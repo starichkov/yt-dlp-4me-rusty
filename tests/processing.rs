@@ -171,7 +171,10 @@ fn plain_text_retry_and_verify_use_companion_state_files() {
     assert!(fs::read_to_string(&done).unwrap().contains("https://retry"));
 
     let verified = process_queue(&queue, &output, Mode::Verify, &executable).unwrap();
-    assert_eq!(verified.0, vec!["https://verify"]);
+    assert_eq!(
+        verified.0,
+        vec!["https://verify", "https://pending", "https://retry"]
+    );
     assert!(
         fs::read_to_string(&done)
             .unwrap()
@@ -181,6 +184,31 @@ fn plain_text_retry_and_verify_use_companion_state_files() {
     let _ = fs::remove_file(queue);
     let _ = fs::remove_file(failed);
     let _ = fs::remove_file(done);
+    let _ = fs::remove_file(executable);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn verify_processes_all_distinct_downloaded_links() {
+    let queue =
+        temp_file("## Downloaded\n- https://example.com/first\n- https://example.com/second\n");
+    let output = temp_path("yt-dlp-verify-multiple-output", "dir");
+    let executable = fake_downloader("verified", true);
+
+    let verified = process_queue(&queue, &output, Mode::Verify, &executable).unwrap();
+
+    assert_eq!(
+        verified.0,
+        vec!["https://example.com/first", "https://example.com/second"]
+    );
+    assert!(verified.1.is_empty());
+    assert!(verified.2.is_empty());
+    assert_eq!(
+        fs::read_to_string(&queue).unwrap(),
+        "## Downloaded\n- https://example.com/first\n- https://example.com/second\n"
+    );
+
+    let _ = fs::remove_file(queue);
     let _ = fs::remove_file(executable);
     let _ = fs::remove_dir_all(output);
 }

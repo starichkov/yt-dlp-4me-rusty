@@ -42,6 +42,8 @@ Alternatively, build and run locally with `cargo run --`.
 
 For Rust build profiles, release binaries, and development checks, see
 [`BUILD.md`](BUILD.md).
+For queue-processing benchmark methodology and recorded measurements, see
+[`BENCHMARK.md`](BENCHMARK.md).
 
 ## Usage
 

@@ -2,10 +2,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
+static TEST_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn temp_file(content: &str) -> PathBuf {
     let path = temp_path("yt-dlp-test", "tmp");
@@ -14,8 +16,9 @@ pub fn temp_file(content: &str) -> PathBuf {
 }
 
 pub fn temp_path(prefix: &str, suffix: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}-{}-{suffix}",
+    let thread = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
+    test_root().join(format!(
+        "{prefix}-{}-{thread}-{}-{}-{suffix}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -23,6 +26,25 @@ pub fn temp_path(prefix: &str, suffix: &str) -> PathBuf {
             .as_nanos(),
         TEMP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+fn test_root() -> &'static Path {
+    TEST_ROOT
+        .get_or_init(|| {
+            loop {
+                let candidate = std::env::temp_dir().join(format!(
+                    "yt-dlp-test-root-{}-{}",
+                    std::process::id(),
+                    TEMP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => return candidate,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create test fixture directory: {error}"),
+                }
+            }
+        })
+        .as_path()
 }
 
 pub fn companion_path(path: &Path, state: &str) -> PathBuf {

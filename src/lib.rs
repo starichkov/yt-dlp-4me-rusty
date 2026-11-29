@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::Duration;
 
 mod file;
 mod media;
@@ -13,7 +14,8 @@ pub use file::{MarkdownFile, QueueFile, TextFile, extract_link, parse_markdown, 
 use file::{is_header, links_in_section, write_lines};
 pub use media::{
     MediaIssue, MediaStatus, RepairStatus, RepairStrategy, check_video, check_video_with_tools,
-    check_videos, check_videos_with_tools, classify_media, repair_video, repair_video_with_tools,
+    check_videos, check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
+    repair_video_with_tools,
 };
 
 /// Name of the section containing successfully downloaded links.
@@ -26,7 +28,7 @@ pub const PENDING: &str = "Not downloaded yet";
 pub const REDOWNLOAD: &str = "Needs redownload";
 
 /// A logical section in the Markdown queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Section {
     /// Links that have been downloaded successfully.
     Downloaded,
@@ -98,15 +100,25 @@ pub fn move_link_to_section(
 ) -> std::io::Result<()> {
     let path = expand_path(path.as_ref().to_string_lossy().as_ref());
     let mut map = MarkdownFile::read(&path)?.lines().to_vec();
+    move_link_in_lines(&mut map, link, target, source);
+    write_lines(&path, map)
+}
+
+fn move_link_in_lines(
+    map: &mut Vec<(Section, String)>,
+    link: &str,
+    target: Section,
+    source: Section,
+) {
     let Some(found) = map
         .iter()
         .position(|(s, l)| *s == source && extract_link(l).as_deref() == Some(link))
     else {
-        return Ok(());
+        return;
     };
     let moving = map.remove(found);
     let Some(target_header) = target.header() else {
-        return Ok(());
+        return;
     };
     if let Some(header) = map
         .iter()
@@ -128,7 +140,6 @@ pub fn move_link_to_section(
         map.push((target, format!("{target_header}\n")));
         map.push((target, moving.1));
     }
-    write_lines(&path, map)
 }
 
 /// Removes duplicate links, preferring redownload and downloaded links over
@@ -224,11 +235,21 @@ pub fn download_video_with_format(
     if let Some(format) = format {
         command.args(["-f", format]);
     }
-    let child = command
+    command
         .arg(link)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    let child = (0..3)
+        .find_map(|attempt| match command.spawn() {
+            Ok(child) => Some(Ok(child)),
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 2 => {
+                thread::sleep(Duration::from_millis(1));
+                None
+            }
+            Err(error) => Some(Err(error)),
+        })
+        .expect("spawn attempt sequence is non-empty");
+    let child = child;
     let Ok(mut child) = child else {
         return (false, false, false);
     };
@@ -255,13 +276,14 @@ pub fn download_video_with_format(
 
 fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
     let mut buffer = [0; 4096];
-    let mut output = Vec::new();
+    let mut trailing = String::new();
+    let mut already = false;
+    let mut gone = false;
     loop {
         let count = match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(count) => count,
         };
-        output.extend_from_slice(&buffer[..count]);
         let text = String::from_utf8_lossy(&buffer[..count]);
         if is_stderr {
             eprint!("{text}");
@@ -270,9 +292,19 @@ fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
             print!("{text}");
             let _ = std::io::stdout().flush();
         }
+        trailing.push_str(&text);
+        already |= is_already_downloaded(&trailing);
+        gone |= is_gone(&trailing);
+        let keep = 32;
+        if trailing.len() > keep {
+            let start = trailing.len() - keep;
+            trailing.drain(..start);
+        }
     }
-    let text = String::from_utf8_lossy(&output);
-    (is_already_downloaded(&text), is_gone(&text))
+    (
+        already || is_already_downloaded(&trailing),
+        gone || is_gone(&trailing),
+    )
 }
 
 fn is_already_downloaded(line: &str) -> bool {
@@ -297,42 +329,34 @@ pub fn process_queue(
         Mode::Retry => Section::Failed,
         Mode::Redownload => Section::Redownload,
     };
+    if is_text_path(file) && !source_file.exists() {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    let map = if is_text_path(file) {
+        read_queue(&source_file)?
+            .lines()
+            .iter()
+            .map(|(_, line)| (source, line.clone()))
+            .collect()
+    } else {
+        read_queue(&source_file)?.lines().to_vec()
+    };
+    let links = map
+        .iter()
+        .filter(|(section, _)| *section == source)
+        .filter_map(|(_, line)| extract_link(line))
+        .collect::<Vec<_>>();
     let mut ok = Vec::new();
     let mut bad = Vec::new();
     let mut skipped = Vec::new();
-    loop {
-        if is_text_path(file) && !source_file.exists() {
-            break;
-        }
-        let map = if is_text_path(file) {
-            read_queue(&source_file)?
-                .lines()
-                .iter()
-                .map(|(_, line)| (source, line.clone()))
-                .collect()
-        } else {
-            read_queue(&source_file)?.lines().to_vec()
-        };
-        let Some(link) = map
-            .iter()
-            .filter(|(s, _)| *s == source)
-            .find_map(|(_, l)| extract_link(l))
-        else {
-            break;
-        };
-        if ok.contains(&link) || skipped.contains(&link) {
-            if mode != Mode::Verify {
-                move_link_in_queue(file, &link, Section::Downloaded, source)?;
-            } else {
-                break;
-            }
+    let mut processed = HashSet::new();
+    let mut moves = Vec::new();
+    for link in links {
+        if !processed.insert(link.clone()) {
             continue;
         }
-        if bad.contains(&link) {
-            break;
-        }
         let format = (mode == Mode::Redownload).then_some("bv*+ba/b");
-        let (success, existing, gone) =
+        let (success, existing, _gone) =
             download_video_with_format(&link, output, executable, format);
         if success {
             if existing {
@@ -341,15 +365,74 @@ pub fn process_queue(
                 ok.push(link.clone());
             }
             if mode != Mode::Verify {
-                move_link_in_queue(file, &link, Section::Downloaded, source)?;
+                moves.push((link, Section::Downloaded));
             }
         } else {
-            let _ = gone;
             bad.push(link.clone());
-            move_link_in_queue(file, &link, Section::Failed, source)?;
+            moves.push((link, Section::Failed));
         }
     }
+    apply_queue_moves(file, source, &moves)?;
     Ok((ok, bad, skipped))
+}
+
+fn apply_queue_moves(
+    path: &Path,
+    source: Section,
+    moves: &[(String, Section)],
+) -> std::io::Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    if is_text_path(path) {
+        let source_path = queue_path_for_mode(
+            path,
+            match source {
+                Section::Pending => Mode::Download,
+                Section::Failed => Mode::Retry,
+                Section::Downloaded => Mode::Verify,
+                Section::Redownload => Mode::Redownload,
+                Section::Other => return Ok(()),
+            },
+        );
+        let source_file = TextFile::read(&source_path)?;
+        let mut source_lines = source_file.lines().to_vec();
+        let mut target_lines = HashMap::new();
+        for (link, target) in moves {
+            let Some(index) = source_lines
+                .iter()
+                .position(|(_, line)| extract_link(line).as_deref() == Some(link))
+            else {
+                continue;
+            };
+            let moving = source_lines.remove(index);
+            target_lines
+                .entry(*target)
+                .or_insert_with(Vec::new)
+                .push(moving);
+        }
+        write_text_lines(&source_path, source_lines)?;
+        for (target, mut lines) in target_lines {
+            let target_path = match target {
+                Section::Downloaded => text_state_path(path, "done"),
+                Section::Failed => text_state_path(path, "failed"),
+                Section::Redownload => text_state_path(path, "redownload"),
+                Section::Pending | Section::Other => continue,
+            };
+            if target_path.exists() {
+                lines.splice(0..0, TextFile::read(&target_path)?.lines().iter().cloned());
+            }
+            write_text_lines(&target_path, lines)?;
+        }
+        Ok(())
+    } else {
+        let path = expand_path(path.to_string_lossy().as_ref());
+        let mut lines = MarkdownFile::read(&path)?.lines().to_vec();
+        for (link, target) in moves {
+            move_link_in_lines(&mut lines, link, *target, source);
+        }
+        write_lines(&path, lines)
+    }
 }
 
 fn is_text_path(path: &Path) -> bool {
@@ -410,59 +493,6 @@ fn read_queue(path: &Path) -> std::io::Result<Box<dyn QueueFile>> {
         Ok(Box::new(TextFile::read(path)?))
     } else {
         Ok(Box::new(MarkdownFile::read(path)?))
-    }
-}
-
-fn move_link_in_queue(
-    path: &Path,
-    link: &str,
-    target: Section,
-    source: Section,
-) -> std::io::Result<()> {
-    if is_text_path(path) {
-        if source == target {
-            return Ok(());
-        }
-        let source_path = queue_path_for_mode(
-            path,
-            match source {
-                Section::Pending => Mode::Download,
-                Section::Failed => Mode::Retry,
-                Section::Downloaded => Mode::Verify,
-                Section::Redownload => Mode::Redownload,
-                Section::Other => return Ok(()),
-            },
-        );
-        let file = TextFile::read(&source_path)?;
-        let lines = file
-            .lines()
-            .iter()
-            .filter(|(_, line)| extract_link(line).as_deref() != Some(link))
-            .cloned()
-            .collect();
-        write_text_lines(&source_path, lines)?;
-        let target_path = match target {
-            Section::Downloaded => text_state_path(path, "done"),
-            Section::Failed => text_state_path(path, "failed"),
-            Section::Redownload => text_state_path(path, "redownload"),
-            Section::Pending | Section::Other => return Ok(()),
-        };
-        let mut target_lines = if target_path.exists() {
-            TextFile::read(&target_path)?.lines().to_vec()
-        } else {
-            Vec::new()
-        };
-        target_lines.push((
-            Section::Pending,
-            file.lines()
-                .iter()
-                .find(|(_, line)| extract_link(line).as_deref() == Some(link))
-                .map(|(_, line)| line.clone())
-                .unwrap_or_else(|| format!("{link}\n")),
-        ));
-        write_text_lines(&target_path, target_lines)
-    } else {
-        move_link_to_section(path, link, target, source)
     }
 }
 
