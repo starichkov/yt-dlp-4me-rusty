@@ -42,13 +42,7 @@ impl QueueFile for MarkdownFile {
         let path = expand_path(path.to_string_lossy().as_ref());
         let content = fs::read_to_string(path)?;
         let mut section = Section::Other;
-        let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
-        if !content.is_empty()
-            && !content.ends_with(['\n', '\r'])
-            && let Some(last) = lines.last_mut()
-        {
-            last.push('\n');
-        }
+        let lines = split_lines_with_newline(&content);
         Ok(Self::from_lines(
             lines
                 .into_iter()
@@ -98,13 +92,7 @@ impl QueueFile for TextFile {
     fn read(path: &Path) -> io::Result<Self> {
         let path = expand_path(path.to_string_lossy().as_ref());
         let content = fs::read_to_string(path)?;
-        let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
-        if !content.is_empty()
-            && !content.ends_with(['\n', '\r'])
-            && let Some(last) = lines.last_mut()
-        {
-            last.push('\n');
-        }
+        let lines = split_lines_with_newline(&content);
         Ok(Self::from_lines(
             lines
                 .into_iter()
@@ -138,18 +126,41 @@ fn header_kind(line: &str) -> Option<Section> {
     if hashes == 0 || hashes > 2 || s.chars().nth(hashes) == Some('#') {
         return None;
     }
-    let name = s[hashes..].trim().to_ascii_lowercase();
-    if name.starts_with(crate::DOWNLOADED.to_ascii_lowercase().as_str()) {
+    let name = s[hashes..].trim();
+    if starts_with_ignore_ascii_case(name, DOWNLOADED_HEADER) {
         Some(Section::Downloaded)
-    } else if name.starts_with(crate::FAILED.to_ascii_lowercase().as_str()) {
+    } else if starts_with_ignore_ascii_case(name, FAILED_HEADER) {
         Some(Section::Failed)
-    } else if name.starts_with(crate::PENDING.to_ascii_lowercase().as_str()) {
+    } else if starts_with_ignore_ascii_case(name, PENDING_HEADER) {
         Some(Section::Pending)
-    } else if name.starts_with(crate::REDOWNLOAD.to_ascii_lowercase().as_str()) {
+    } else if starts_with_ignore_ascii_case(name, REDOWNLOAD_HEADER) {
         Some(Section::Redownload)
     } else {
         Some(Section::Other)
     }
+}
+
+const DOWNLOADED_HEADER: &str = "downloaded";
+const FAILED_HEADER: &str = "failed";
+const PENDING_HEADER: &str = "not downloaded yet";
+const REDOWNLOAD_HEADER: &str = "needs redownload";
+
+fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn split_lines_with_newline(content: &str) -> Vec<String> {
+    let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
+    if !content.is_empty()
+        && !content.ends_with(['\n', '\r'])
+        && let Some(last) = lines.last_mut()
+    {
+        last.push('\n');
+    }
+    lines
 }
 
 /// Parses a Markdown queue into `(section, line)` pairs.

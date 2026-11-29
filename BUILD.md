@@ -71,7 +71,7 @@ cargo doc --no-deps --open
 - `src/lib.rs` — reusable queue processing and download logic.
 - `src/file.rs` — queue file abstraction plus Markdown and plain-text implementations.
 - `src/main.rs` — command-line entry point.
-- `tests/queue.rs` — integration tests for observable queue behavior.
+- `tests/` — integration tests for queue, media, file, processing, and CLI behavior.
 
 Queue processing uses the `QueueFile` trait, with `MarkdownFile` and `TextFile`
 implementations selected by the input file extension. New file formats can

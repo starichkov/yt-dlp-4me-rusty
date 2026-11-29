@@ -146,10 +146,32 @@ pub fn check_videos_with_tools(
         })
         .collect::<Vec<_>>();
     files.sort();
-    files
-        .into_iter()
-        .map(|path| check_video_with_tools(&path, ffprobe, ffmpeg).map(|status| (path, status)))
-        .collect()
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .min(files.len());
+    let chunk_size = files.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let jobs = files.chunks(chunk_size).map(|chunk| {
+            scope.spawn(|| {
+                chunk
+                    .iter()
+                    .map(|path| {
+                        check_video_with_tools(path, ffprobe, ffmpeg)
+                            .map(|status| (path.clone(), status))
+                    })
+                    .collect::<std::io::Result<Vec<_>>>()
+            })
+        });
+        jobs.collect::<Vec<_>>()
+            .into_iter()
+            .map(|job| job.join().expect("media check worker panicked"))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|chunks| chunks.into_iter().flatten().collect())
+    })
 }
 
 /// Repairs one stream-copy-repairable media file in place.
