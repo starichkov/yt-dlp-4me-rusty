@@ -19,6 +19,8 @@ struct Config {
     ffmpeg: PathBuf,
 }
 
+/// Parses the command line, performs the requested queue/media operation, and
+/// exits with the CLI contract's status code on user or filesystem errors.
 fn main() {
     let args: Vec<String> = env::args().collect();
     let config = match parse_args(&args) {
@@ -80,6 +82,12 @@ fn main() {
     let _ = std::io::stdout().flush();
 }
 
+/// Converts raw process arguments into validated application configuration.
+///
+/// The first two positional arguments are the queue path and output directory.
+/// Optional flags are parsed left-to-right, and exactly one queue mode may be
+/// selected. Paths beginning with `~/` are expanded before configuration is
+/// returned.
 fn parse_args(args: &[String]) -> Result<Config, String> {
     if args.len() < 3 {
         return Err("missing required arguments".into());
@@ -118,6 +126,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     })
 }
 
+/// Stores a mode unless another mutually exclusive mode was already selected.
 fn set_mode(mode: &mut Option<Mode>, value: Mode) -> Result<(), String> {
     if mode.replace(value).is_some() {
         return Err("download modes cannot be combined".into());
@@ -125,6 +134,11 @@ fn set_mode(mode: &mut Option<Mode>, value: Mode) -> Result<(), String> {
     Ok(())
 }
 
+/// Consumes the value following a path-valued option and expands it.
+///
+/// Incrementing `index` here lets the main parser skip the consumed value on
+/// its next iteration. A missing value or a value that looks like another
+/// option is rejected rather than silently interpreted as a path.
 fn option_path(args: &[String], index: &mut usize, option: &str) -> Result<PathBuf, String> {
     *index += 1;
     let value = args
@@ -136,12 +150,18 @@ fn option_path(args: &[String], index: &mut usize, option: &str) -> Result<PathB
     Ok(expand_path(value))
 }
 
+/// Prints the command syntax to standard error after argument validation fails.
 fn print_usage(program: &str) {
     eprintln!(
         "Usage: {program} <queue_file.md|queue_file.txt> <output_directory> [--verify|--retry|--redownload|--check-media|--repair-media] [--yt-dlp-path PATH] [--ffprobe-path PATH] [--ffmpeg-path PATH]"
     );
 }
 
+/// Checks media files and optionally repairs stream-copy-repairable files.
+///
+/// The counters distinguish healthy, repaired, and unresolved files for the
+/// human-readable summary. Tool errors are returned so the caller can report
+/// one consistent CLI failure.
 fn process_media(
     output: &Path,
     repair: bool,

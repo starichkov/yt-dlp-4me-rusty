@@ -9,20 +9,38 @@ use crate::{Section, normalize_path};
 /// Implement this trait to add support for another queue file format without
 /// changing the queue-processing logic.
 pub trait QueueFile {
-    /// Reads and parses a queue file.
+    /// Reads and parses a queue file into logical `(section, line)` pairs.
+    ///
+    /// Implementations should preserve each line's original text, including
+    /// its newline, because the queue is rewritten in place. The associated
+    /// `Self: Sized` bound keeps this constructor usable for concrete file
+    /// types while the other methods remain object-safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error produced while opening or reading `path`.
     fn read(path: &Path) -> io::Result<Self>
     where
         Self: Sized;
 
-    /// Writes the queue representation to a file.
+    /// Writes the queue representation to `path` without changing line order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error produced while creating or writing the file.
     fn write(&self, path: &Path) -> io::Result<()>;
 
-    /// Returns the queue lines together with their logical sections.
+    /// Borrows the parsed lines together with their logical sections.
+    ///
+    /// The returned slice is ordered exactly as it will be written. Each
+    /// tuple contains the section inferred for the line and the original
+    /// textual line.
     fn lines(&self) -> &[(Section, String)];
 
     /// Replaces the text of one queue line, preserving its logical section.
     ///
-    /// Returns `true` when `index` identifies an existing line.
+    /// Returns `true` when `index` identifies an existing line; otherwise the
+    /// file is unchanged and the method returns `false`.
     fn set_line(&mut self, index: usize, line: String) -> bool;
 }
 
@@ -33,7 +51,11 @@ pub struct MarkdownFile {
 }
 
 impl MarkdownFile {
-    /// Creates a Markdown file representation from parsed lines.
+    /// Creates a Markdown file representation from already parsed lines.
+    ///
+    /// This constructor does not validate or reclassify the supplied tuples.
+    /// That makes it useful after a queue transformation, where preserving
+    /// the caller's section assignments is important.
     pub(crate) fn from_lines(lines: Vec<(Section, String)>) -> Self {
         Self { lines }
     }
@@ -81,7 +103,11 @@ pub struct TextFile {
 }
 
 impl TextFile {
-    /// Creates a plain-text inbox representation from parsed lines.
+    /// Creates a plain-text inbox representation from already parsed lines.
+    ///
+    /// Plain-text entries normally use [`Section::Pending`], but the section
+    /// is stored in each tuple so the same queue-processing abstractions can
+    /// be used for state files as well.
     pub(crate) fn from_lines(lines: Vec<(Section, String)>) -> Self {
         Self { lines }
     }
@@ -116,10 +142,12 @@ impl QueueFile for TextFile {
     }
 }
 
+/// Reads a queue file after expanding a leading `~/` path.
 fn read_content(path: &Path) -> io::Result<String> {
     fs::read_to_string(normalize_path(path))
 }
 
+/// Serializes parsed lines verbatim and writes them after path normalization.
 fn write_content(path: &Path, lines: &[(Section, String)]) -> io::Result<()> {
     let content = lines
         .iter()
@@ -128,6 +156,11 @@ fn write_content(path: &Path, lines: &[(Section, String)]) -> io::Result<()> {
     fs::write(normalize_path(path), content)
 }
 
+/// Converts a level-one or level-two Markdown heading into a queue section.
+///
+/// Recognized names are matched case-insensitively. Any other valid heading
+/// becomes [`Section::Other`], while non-headings and deeper headings return
+/// `None` so they do not change the current section.
 fn header_kind(line: &str) -> Option<Section> {
     let s = line.trim();
     let hashes = s.chars().take_while(|c| *c == '#').count();
@@ -153,6 +186,10 @@ const FAILED_HEADER: &str = "failed";
 const PENDING_HEADER: &str = "not downloaded yet";
 const REDOWNLOAD_HEADER: &str = "needs redownload";
 
+/// Splits text while retaining line endings and adds the queue's final newline.
+///
+/// Retaining terminators lets a rewrite preserve blank lines and ensures a
+/// non-empty file has a final newline even when its input omitted one.
 fn split_lines_with_newline(content: &str) -> Vec<String> {
     let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
     if !content.is_empty()
@@ -203,14 +240,17 @@ pub fn extract_link(line: &str) -> Option<String> {
     (end != start).then(|| line[start..end].to_string())
 }
 
+/// Writes Markdown lines through the same serializer used by [`MarkdownFile`].
 pub(crate) fn write_lines(path: &Path, lines: Vec<(Section, String)>) -> io::Result<()> {
     MarkdownFile::from_lines(lines).write(path)
 }
 
+/// Reports whether `line` is the heading for `section`.
 pub(crate) fn is_header(line: &str, section: Section) -> bool {
     header_kind(line) == Some(section)
 }
 
+/// Collects the first URL from every link-bearing line in `section`.
 pub(crate) fn links_in_section(
     lines: &[(Section, String)],
     section: Section,

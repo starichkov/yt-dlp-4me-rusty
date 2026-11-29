@@ -1,3 +1,16 @@
+//! Markdown queue management and media verification for `yt-dlp` workflows.
+//!
+//! The crate models a queue as ordered lines tagged with [`Section`] values.
+//! Queue operations preserve unrelated Markdown text while moving, cleaning,
+//! and processing the first HTTP(S) link found on each applicable line. Media
+//! helpers separately classify files with `ffprobe`/`ffmpeg` and can validate
+//! stream-copy repairs before replacing the original file.
+//!
+//! Use [`parse_markdown`] or [`parse_text`] for compatibility-oriented parsing,
+//! or their `try_` variants when read errors must be handled explicitly. The
+//! higher-level [`process_queue`] function delegates downloads to an external
+//! `yt-dlp` executable supplied by the caller.
+
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{Read, Write};
@@ -47,6 +60,9 @@ pub enum Section {
 
 impl Section {
     /// Returns the canonical queue heading for a recognized section.
+    ///
+    /// [`Section::Other`] has no heading because it represents content that
+    /// is outside the queue's managed sections.
     fn name(self) -> Option<&'static str> {
         match self {
             Self::Downloaded => Some(DOWNLOADED),
@@ -58,6 +74,9 @@ impl Section {
     }
 
     /// Returns the Markdown heading used to create this section.
+    ///
+    /// The generated heading deliberately uses level two, which is the
+    /// canonical level used when a missing section must be appended.
     fn header(self) -> Option<String> {
         self.name().map(|name| format!("## {name}"))
     }
@@ -90,6 +109,7 @@ pub fn expand_path(value: &str) -> PathBuf {
     }
 }
 
+/// Normalizes a borrowed path for filesystem access without changing ordinary paths.
 pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     if path == Path::new("~") || path.starts_with("~/") {
         expand_path(path.to_string_lossy().as_ref())
@@ -98,11 +118,21 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Returns the current user's home directory, or an empty path if `HOME` is unset.
 fn dirs_home() -> PathBuf {
     env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-/// Moves one link from `source` to `target`, creating the target section when needed.
+/// Moves the first matching link from `source` to `target` in a Markdown queue.
+///
+/// A link is matched by the first HTTP(S) URL on its line. The source line is
+/// removed exactly once, and the target heading is created at the end when it
+/// does not already exist. Non-link lines and unrelated sections remain in
+/// their original order.
+///
+/// # Errors
+///
+/// Returns an error when the queue cannot be read or rewritten.
 pub fn move_link_to_section(
     path: impl AsRef<Path>,
     link: &str,
@@ -115,6 +145,7 @@ pub fn move_link_to_section(
     write_lines(&path, map)
 }
 
+/// Applies the in-memory counterpart of [`move_link_to_section`].
 fn move_link_in_lines(
     map: &mut Vec<(Section, String)>,
     link: &str,
@@ -153,8 +184,16 @@ fn move_link_in_lines(
     }
 }
 
-/// Removes duplicate links, preferring redownload and downloaded links over
-/// failed and pending links.
+/// Removes duplicate links from a Markdown queue.
+///
+/// Priority is `Redownload`, `Downloaded`, `Failed`, then `Pending`; the first
+/// occurrence in that priority order is kept. Lines without a recognized URL
+/// are never removed. This is intentionally a two-pass policy: the higher
+/// priority sets are collected before the original line order is traversed.
+///
+/// # Errors
+///
+/// Returns an error when the queue cannot be read or rewritten.
 pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = normalize_path(path.as_ref());
     let map = MarkdownFile::read(&path)?.lines().to_vec();
@@ -206,6 +245,9 @@ pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
 }
 
 /// Removes duplicate URLs from a plain-text inbox, preserving the first occurrence.
+///
+/// Unlike Markdown cleanup, plain-text state files have no section priority;
+/// the companion state files are handled together by the queue cleanup path.
 pub fn cleanup_text(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = normalize_path(path.as_ref());
     let file = TextFile::read(&path)?;
@@ -220,6 +262,9 @@ pub fn cleanup_text(path: impl AsRef<Path>) -> std::io::Result<()> {
 }
 
 /// Removes duplicate URLs using the queue format selected by the file extension.
+///
+/// A `.txt` path uses the companion state files, while every other extension
+/// is treated as Markdown. The extension check is case-insensitive.
 pub fn cleanup_queue(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = normalize_path(path.as_ref());
     if is_text_path(&path) {
@@ -230,11 +275,19 @@ pub fn cleanup_queue(path: impl AsRef<Path>) -> std::io::Result<()> {
 }
 
 /// Runs `yt-dlp` and returns `(success, already_existed, gone_410)`.
+///
+/// The child process's output is streamed while it runs, allowing download
+/// diagnostics to appear promptly. The executable is supplied by the caller
+/// so tests and applications can select a particular installation.
 pub fn download_video(link: &str, output: &Path, executable: &Path) -> (bool, bool, bool) {
     download_video_with_format(link, output, executable, None)
 }
 
 /// Runs `yt-dlp` with an optional format selector.
+///
+/// When `format` is `Some`, its value is passed as the argument to `yt-dlp`'s
+/// `-f` option. Process-start failures and non-zero exits are represented by
+/// `success == false` rather than returned as an I/O error.
 pub fn download_video_with_format(
     link: &str,
     output: &Path,
@@ -286,6 +339,10 @@ pub fn download_video_with_format(
     )
 }
 
+/// Streams one child-process pipe and detects download status phrases.
+///
+/// Only a short trailing window is retained, so a phrase split across reads
+/// can still be recognized without buffering an unbounded process output.
 fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
     let mut buffer = [0; 4096];
     let mut trailing = String::new();
@@ -319,15 +376,26 @@ fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
     )
 }
 
+/// Detects the standard `yt-dlp` message for an existing output file.
 fn is_already_downloaded(line: &str) -> bool {
     line.contains("has already been downloaded")
 }
 
+/// Detects HTTP 410 wording used by downloaders for permanently gone media.
 fn is_gone(line: &str) -> bool {
     line.contains("HTTP Error 410") || line.contains("410 Gone")
 }
 
 /// Processes links in the section selected by `mode` until no links remain.
+///
+/// Returns `(downloaded, failed, skipped)`. Successful downloads move to
+/// `Downloaded` except in verification mode; failures move to `Failed`.
+/// Duplicate links are processed once per invocation.
+///
+/// # Errors
+///
+/// Returns an error when queue state cannot be read or updated. Downloader
+/// failures are reported in the returned `failed` list instead.
 pub fn process_queue(
     file: &Path,
     output: &Path,
@@ -387,6 +455,10 @@ pub fn process_queue(
     Ok((ok, bad, skipped))
 }
 
+/// Applies queue moves to either Markdown sections or text state files.
+///
+/// Text queues use sibling files such as `queue.done.txt` and
+/// `queue.failed.txt`; Markdown queues keep all states in one file.
 fn apply_queue_moves(
     path: &Path,
     source: Section,
@@ -446,11 +518,13 @@ fn apply_queue_moves(
     }
 }
 
+/// Reports whether a path uses the plain-text queue format.
 fn is_text_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"))
 }
 
+/// Derives a sibling text-queue path for a state such as `done` or `failed`.
 fn text_state_path(path: &Path, state: &str) -> PathBuf {
     let extension = path
         .extension()
@@ -463,6 +537,7 @@ fn text_state_path(path: &Path, state: &str) -> PathBuf {
     path.with_file_name(format!("{stem}.{state}.{extension}"))
 }
 
+/// Selects the input file containing the links for a processing mode.
 fn queue_path_for_mode(path: &Path, mode: Mode) -> PathBuf {
     if !is_text_path(path) {
         return path.to_path_buf();
@@ -475,6 +550,7 @@ fn queue_path_for_mode(path: &Path, mode: Mode) -> PathBuf {
     }
 }
 
+/// Deduplicates text queue state files from highest to lowest priority.
 fn cleanup_text_states(path: &Path) -> std::io::Result<()> {
     let paths = [
         text_state_path(path, "redownload"),
@@ -499,6 +575,7 @@ fn cleanup_text_states(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Reads either Markdown or text input behind the [`QueueFile`] trait object.
 fn read_queue(path: &Path) -> std::io::Result<Box<dyn QueueFile>> {
     if is_text_path(path) {
         Ok(Box::new(TextFile::read(path)?))
@@ -507,6 +584,7 @@ fn read_queue(path: &Path) -> std::io::Result<Box<dyn QueueFile>> {
     }
 }
 
+/// Writes parsed lines using the plain-text queue serializer.
 fn write_text_lines(path: &Path, lines: Vec<(Section, String)>) -> std::io::Result<()> {
     TextFile::from_lines(lines).write(path)
 }

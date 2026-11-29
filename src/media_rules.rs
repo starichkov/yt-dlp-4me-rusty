@@ -127,6 +127,11 @@ const DIAGNOSTIC_RULES: &[DiagnosticRule] = &[
 ];
 
 /// Classifies known `ffmpeg` diagnostics into a media issue.
+///
+/// Rules are searched in declaration order, so placing a rule earlier gives
+/// it precedence when a diagnostic contains multiple markers. Matching is
+/// ASCII case-insensitive and preserves the original diagnostic as the issue
+/// reason.
 pub(crate) fn classify_diagnostics(diagnostics: &str) -> Option<MediaIssue> {
     let lower = diagnostics.to_ascii_lowercase();
     if lower.contains("sei type") && lower.contains("truncated") {
@@ -139,6 +144,10 @@ pub(crate) fn classify_diagnostics(diagnostics: &str) -> Option<MediaIssue> {
 }
 
 /// Combines probe, decode, and diagnostic results into a media status.
+///
+/// Unrepairable diagnostics take precedence over container and process flags;
+/// this prevents a known severe codec error from being mislabeled as a
+/// generic stream-copy repair.
 pub(crate) fn classify_media(
     format: &str,
     probe_succeeded: bool,
@@ -172,6 +181,9 @@ pub(crate) fn classify_media(
 }
 
 /// Reports whether all remaining diagnostics are allowed after repair.
+///
+/// Empty lines are ignored. Every non-empty line must match a rule explicitly
+/// marked as valid after repair; unknown diagnostics therefore fail validation.
 pub(crate) fn diagnostics_are_valid_after_repair(diagnostics: &str) -> bool {
     let diagnostics = diagnostics.to_ascii_lowercase();
     diagnostics

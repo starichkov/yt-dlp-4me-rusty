@@ -41,7 +41,11 @@ pub struct MediaIssue {
 }
 
 impl MediaIssue {
-    /// Creates a media issue with a repair strategy.
+    /// Creates a media issue from a human-readable reason and handling strategy.
+    ///
+    /// The reason is owned so a status can outlive the diagnostic buffer that
+    /// produced it. `strategy` records policy separately from the text shown
+    /// to the user.
     pub fn new(reason: impl Into<String>, strategy: RepairStrategy) -> Self {
         Self {
             reason: reason.into(),
@@ -49,12 +53,12 @@ impl MediaIssue {
         }
     }
 
-    /// Returns the human-readable explanation for this issue.
+    /// Borrows the human-readable explanation for this issue.
     pub fn reason(&self) -> &str {
         &self.reason
     }
 
-    /// Returns the selected handling strategy.
+    /// Returns the selected handling strategy without consuming the issue.
     pub fn strategy(&self) -> RepairStrategy {
         self.strategy
     }
@@ -74,12 +78,25 @@ pub enum RepairStatus {
 const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "mkv", "ts", "webm", "mov", "avi"];
 static REPAIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Checks one media file using the supplied `ffprobe` and `ffmpeg` executables.
+/// Checks one media file using the default `ffprobe` and `ffmpeg` executables.
+///
+/// This convenience wrapper delegates to [`check_video_with_tools`], making
+/// the tool paths explicit in one place for callers that need reproducible
+/// or test-specific executables.
 pub fn check_video(path: impl AsRef<Path>) -> std::io::Result<MediaStatus> {
     check_video_with_tools(path, Path::new("ffprobe"), Path::new("ffmpeg"))
 }
 
 /// Checks one media file using explicitly selected media tools.
+///
+/// `ffprobe` identifies the container and `ffmpeg` decodes the file to a null
+/// output. Their exit statuses and diagnostics are passed to the pure
+/// classifier; this function itself does not decide which issue is repairable.
+///
+/// # Errors
+///
+/// Returns an error if either executable cannot be started or its output
+/// cannot be collected.
 pub fn check_video_with_tools(
     path: impl AsRef<Path>,
     ffprobe: &Path,
@@ -113,6 +130,11 @@ pub fn check_video_with_tools(
 }
 
 /// Classifies media tool results without running external processes.
+///
+/// `format` is the container name reported by `ffprobe`; the two booleans are
+/// the process success flags, and `diagnostics` is `ffmpeg`'s stderr. This
+/// function is useful for deterministic tests because it has no filesystem or
+/// subprocess side effects.
 pub fn classify_media(
     format: &str,
     probe_succeeded: bool,
@@ -122,12 +144,23 @@ pub fn classify_media(
     classify_media_result(format, probe_succeeded, decode_succeeded, diagnostics)
 }
 
-/// Scans direct video files in a directory and checks each one.
+/// Scans direct video files in a directory and checks each one with default tools.
+///
+/// Subdirectories are not traversed. Results are ordered by path, and files
+/// with extensions outside the supported video list are ignored.
 pub fn check_videos(directory: impl AsRef<Path>) -> std::io::Result<Vec<(PathBuf, MediaStatus)>> {
     check_videos_with_tools(directory, Path::new("ffprobe"), Path::new("ffmpeg"))
 }
 
 /// Scans direct video files using explicitly selected media tools.
+///
+/// Checks run in scoped worker threads, with at most one worker per file and
+/// no threads surviving this call. A worker error aborts the aggregate result.
+///
+/// # Errors
+///
+/// Returns directory-read errors or the first tool error encountered by a
+/// worker.
 pub fn check_videos_with_tools(
     directory: impl AsRef<Path>,
     ffprobe: &Path,
@@ -174,12 +207,19 @@ pub fn check_videos_with_tools(
     })
 }
 
-/// Repairs one stream-copy-repairable media file in place.
+/// Repairs one stream-copy-repairable media file in place using default tools.
+///
+/// The original is replaced only after `ffmpeg` creates a non-empty output
+/// and a second probe/decode validation succeeds.
 pub fn repair_video(path: impl AsRef<Path>) -> std::io::Result<RepairStatus> {
     repair_video_with_tools(path, Path::new("ffprobe"), Path::new("ffmpeg"))
 }
 
 /// Repairs one media file using explicitly selected media tools.
+///
+/// This first checks the file, then delegates to [`repair_video_with_status`].
+/// It therefore avoids attempting a stream copy when the classifier says the
+/// issue requires a redownload.
 pub fn repair_video_with_tools(
     path: impl AsRef<Path>,
     ffprobe: &Path,
@@ -191,6 +231,15 @@ pub fn repair_video_with_tools(
 }
 
 /// Repairs a file using a previously collected media check result.
+///
+/// Only [`MediaStatus::NeedsRepair`] with [`RepairStrategy::StreamCopy`] is
+/// eligible. The temporary file is kept beside the source and removed on
+/// failed validation, so an unsuccessful repair does not replace the source.
+///
+/// # Errors
+///
+/// Returns filesystem or process-output errors that prevent the repair from
+/// being attempted or the validated file from being renamed.
 pub fn repair_video_with_status(
     path: impl AsRef<Path>,
     status: MediaStatus,
@@ -249,6 +298,7 @@ pub fn repair_video_with_status(
     Ok(RepairStatus::Repaired)
 }
 
+/// Validates a repaired file with both container probing and full decoding.
 fn validate_video(path: &Path, ffprobe: &Path, ffmpeg: &Path) -> Result<(), String> {
     let probe = Command::new(ffprobe)
         .args([
