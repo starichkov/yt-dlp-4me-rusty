@@ -74,6 +74,7 @@ fn rejects_unknown_options_and_conflicting_modes() {
         vec!["--yt-dlp-path"],
         vec!["--ffprobe-path"],
         vec!["--ffmpeg-path"],
+        vec!["--ffprobe-path", "--bad-value"],
         vec!["unexpected"],
     ] {
         let mut args = vec![queue.as_path(), output.as_path()];
@@ -208,6 +209,97 @@ esac
     for path in [queue, ffprobe, ffmpeg] {
         let _ = fs::remove_file(path);
     }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn reports_media_scan_failure() {
+    let queue = unique_path("yt-dlp-cli-media-error-queue");
+    let output = unique_path("yt-dlp-cli-media-error-output");
+    fs::write(&queue, "## Not downloaded yet\n").unwrap();
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("video.mp4"), "input").unwrap();
+    let missing = unique_path("yt-dlp-cli-missing-media-tool");
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--check-media"),
+        Path::new("--ffprobe-path"),
+        &missing,
+        Path::new("--ffmpeg-path"),
+        &missing,
+    ]);
+
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Error checking media in"));
+    for path in [queue, missing] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn reports_media_repair_tool_failure() {
+    let queue = unique_path("yt-dlp-cli-media-repair-error-queue");
+    let output = unique_path("yt-dlp-cli-media-repair-error-output");
+    let probe = unique_path("yt-dlp-cli-media-repair-error-probe");
+    let ffmpeg = unique_path("yt-dlp-cli-media-repair-error-ffmpeg");
+    fs::write(&queue, "## Not downloaded yet\n").unwrap();
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("video.mp4"), "input").unwrap();
+    fs::write(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n").unwrap();
+    fs::write(&ffmpeg, "#!/bin/sh\nrm -f \"$0\"\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for path in [&probe, &ffmpeg] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--repair-media"),
+        Path::new("--ffprobe-path"),
+        &probe,
+        Path::new("--ffmpeg-path"),
+        &ffmpeg,
+    ]);
+
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Error checking media in"));
+    for path in [queue, probe, ffmpeg] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn reports_queue_processing_failure_after_cleanup() {
+    let queue = unique_path("yt-dlp-cli-processing-error-queue");
+    let output = unique_path("yt-dlp-cli-processing-error-output");
+    let executable = unique_path("yt-dlp-cli-processing-error-downloader");
+    fs::write(
+        &queue,
+        "## Not downloaded yet\n- https://example.com/video\n",
+    )
+    .unwrap();
+    fs::write(
+        &executable,
+        format!("#!/bin/sh\nrm -f '{}'\nexit 0\n", queue.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&executable).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&executable, permissions).unwrap();
+
+    let result = run_cli(&[&queue, &output, Path::new("--yt-dlp-path"), &executable]);
+
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Error processing input file"));
+    let _ = fs::remove_file(executable);
     let _ = fs::remove_dir_all(output);
 }
 

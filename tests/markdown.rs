@@ -120,6 +120,34 @@ fn moving_missing_or_non_section_link_leaves_queue_unchanged() {
 }
 
 #[test]
+fn moves_links_to_pending_and_redownload_sections() {
+    for (target, heading) in [
+        (Section::Pending, "## Not downloaded yet"),
+        (Section::Redownload, "## Needs redownload"),
+    ] {
+        let path = temp_file("## Downloaded\n- https://x\n");
+        move_link_to_section(&path, "https://x", target, Section::Downloaded).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(heading));
+        assert!(text.contains("- https://x"));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn moving_to_an_unrecognized_section_removes_the_link_without_new_heading() {
+    let path = temp_file("## Downloaded\n- https://x\n## Notes\nkeep\n");
+
+    move_link_to_section(&path, "https://x", Section::Other, Section::Downloaded).unwrap();
+
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("https://x"));
+    assert!(!text.contains("## Other"));
+    assert!(text.contains("## Notes\nkeep\n"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn moving_link_creates_target_before_neighboring_content() {
     let path = temp_file("## Not downloaded yet\n- https://x\n## Notes\nkeep\n");
     move_link_to_section(&path, "https://x", Section::Downloaded, Section::Pending).unwrap();
@@ -165,5 +193,17 @@ fn cleanup_prioritizes_failed_over_pending_and_preserves_other_content() {
     assert!(text.contains("## Failed\n- https://failed\n"));
     assert!(text.contains("## Notes\n- https://failed\n"));
     assert_eq!(text.matches("https://pending").count(), 1);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn cleanup_prioritizes_redownload_and_removes_duplicate_redownload_links() {
+    let path = temp_file(
+        "## Needs redownload\n- https://x\n- https://x\n## Downloaded\n- https://x\n## Not downloaded yet\n- https://x\n",
+    );
+    cleanup_markdown(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("https://x").count(), 1);
+    assert!(text.contains("## Needs redownload\n- https://x\n"));
     let _ = fs::remove_file(path);
 }

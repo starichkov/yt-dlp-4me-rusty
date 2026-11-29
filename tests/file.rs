@@ -29,6 +29,18 @@ fn queue_file_set_line_can_edit_and_write() {
 }
 
 #[test]
+fn queue_file_set_line_rejects_out_of_range_indices() {
+    let path = temp_file("line\n");
+    let mut markdown = MarkdownFile::read(&path).unwrap();
+    let mut text = TextFile::read(&path).unwrap();
+
+    assert!(!markdown.set_line(1, "not present\n".into()));
+    assert!(!text.set_line(1, "not present\n".into()));
+
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn text_file_set_line_can_edit_and_write() {
     let path = temp_file("old\n");
     let mut file = TextFile::read(&path).unwrap();

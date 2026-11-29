@@ -1,8 +1,9 @@
 use std::fs;
 
 use yt_dlp_4me_rusty::{
-    MediaStatus, RepairStatus, RepairStrategy, check_video_with_tools, check_videos_with_tools,
-    classify_media, repair_video_with_status, repair_video_with_tools,
+    MediaStatus, RepairStatus, RepairStrategy, check_video, check_video_with_tools, check_videos,
+    check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
+    repair_video_with_tools,
 };
 
 #[path = "common/mod.rs"]
@@ -216,6 +217,9 @@ fn media_tools_and_scan_report_io_errors() {
     assert!(
         check_videos_with_tools(temp_path("missing-directory", "dir"), &missing, &missing).is_err()
     );
+    let _ = check_video(&video);
+    assert!(check_videos(temp_path("missing-default-directory", "dir")).is_err());
+    let _ = repair_video(&video);
 
     let directory = temp_path("scan-extensions", "dir");
     fs::create_dir(&directory).unwrap();
@@ -257,6 +261,93 @@ fn empty_repair_output_is_rejected_and_original_is_preserved() {
     assert_eq!(fs::read_to_string(&video).unwrap(), "original");
 
     for path in [video, probe, ffmpeg] {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn repair_validation_rejects_empty_probe_output() {
+    let video = temp_path("empty-probe-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let probe = temp_path("empty-probe", "sh");
+    let ffmpeg = temp_path("empty-probe-ffmpeg", "sh");
+    fs::write(
+        &probe,
+        "#!/bin/sh\ncase \"$7\" in *fixed*) exit 0 ;; *) printf 'mpegts\\n' ;; esac\n",
+    )
+    .unwrap();
+    fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then exit 0; fi\nprintf repaired > \"${11}\"\n",
+    )
+    .unwrap();
+    make_executable(&probe);
+    make_executable(&ffmpeg);
+
+    let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
+    assert!(
+        matches!(status, RepairStatus::Failed(reason) if reason.contains("ffprobe could not identify a container"))
+    );
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+    remove_files([video, probe, ffmpeg]);
+}
+
+#[test]
+fn repair_validation_rejects_decode_failure_without_diagnostics() {
+    let video = temp_path("decode-failure-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let probe = temp_path("decode-failure-probe", "sh");
+    let ffmpeg = temp_path("decode-failure-ffmpeg", "sh");
+    fs::write(
+        &probe,
+        "#!/bin/sh\ncase \"$7\" in *fixed*) printf 'mp4\\n' ;; *) printf 'mpegts\\n' ;; esac\n",
+    )
+    .unwrap();
+    fs::write(&ffmpeg, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) exit 1 ;; esac; fi\nprintf repaired > \"${11}\"\n").unwrap();
+    make_executable(&probe);
+    make_executable(&ffmpeg);
+
+    let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
+    assert!(
+        matches!(status, RepairStatus::Failed(reason) if reason.contains("ffmpeg decode failed"))
+    );
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+    remove_files([video, probe, ffmpeg]);
+}
+
+#[test]
+fn repair_validation_rejects_unknown_diagnostics() {
+    let video = temp_path("diagnostic-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let probe = temp_path("diagnostic-probe", "sh");
+    let ffmpeg = temp_path("diagnostic-ffmpeg", "sh");
+    fs::write(
+        &probe,
+        "#!/bin/sh\ncase \"$7\" in *fixed*) printf 'mp4\\n' ;; *) printf 'mpegts\\n' ;; esac\n",
+    )
+    .unwrap();
+    fs::write(&ffmpeg, "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then case \"$4\" in *fixed*) printf 'unknown corruption\\n' >&2 ;; esac; exit 0; fi\nprintf repaired > \"${11}\"\n").unwrap();
+    make_executable(&probe);
+    make_executable(&ffmpeg);
+
+    let status = repair_video_with_tools(&video, &probe, &ffmpeg).unwrap();
+    assert!(
+        matches!(status, RepairStatus::Failed(reason) if reason.contains("unknown corruption"))
+    );
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+    remove_files([video, probe, ffmpeg]);
+}
+
+fn make_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+fn remove_files<const N: usize>(paths: [std::path::PathBuf; N]) {
+    for path in paths {
         let _ = fs::remove_file(path);
     }
 }

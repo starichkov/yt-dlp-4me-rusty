@@ -50,6 +50,40 @@ fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
 }
 
 #[test]
+fn redownload_mode_processes_plain_text_redownload_state() {
+    let queue = temp_path("yt-dlp-redownload-text", ".txt");
+    let redownload = companion_path(&queue, "redownload");
+    let output = temp_path("yt-dlp-redownload-text-output", "dir");
+    let executable = fake_downloader("download complete", true);
+    fs::write(&queue, "pending note\n").unwrap();
+    fs::write(&redownload, "retry note\nhttps://example.com/broken\n").unwrap();
+
+    let result = process_queue(&queue, &output, Mode::Redownload, &executable).unwrap();
+
+    assert_eq!(result.0, vec!["https://example.com/broken"]);
+    assert!(
+        !fs::read_to_string(&redownload)
+            .unwrap()
+            .contains("https://example.com/broken")
+    );
+    assert!(
+        fs::read_to_string(companion_path(&queue, "done"))
+            .unwrap()
+            .contains("https://example.com/broken")
+    );
+
+    for path in [
+        queue.clone(),
+        redownload,
+        companion_path(&queue, "done"),
+        executable,
+    ] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn processes_links_from_tilde_path() {
     let name = format!(
         "yt-dlp-tilde-queue-{}.md",
