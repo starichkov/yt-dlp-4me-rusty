@@ -173,13 +173,13 @@ pub(crate) fn classify_media(
 
 /// Reports whether all remaining diagnostics are allowed after repair.
 pub(crate) fn diagnostics_are_valid_after_repair(diagnostics: &str) -> bool {
+    let diagnostics = diagnostics.to_ascii_lowercase();
     diagnostics
         .lines()
         .filter(|line| !line.trim().is_empty())
         .all(|line| {
-            let lower = line.to_ascii_lowercase();
             DIAGNOSTIC_RULES
                 .iter()
-                .any(|rule| rule.valid_after_repair && lower.contains(rule.marker))
+                .any(|rule| rule.valid_after_repair && line.contains(rule.marker))
         })
 }

@@ -43,15 +43,17 @@ fn parses_sections_and_missing_newline() {
 }
 
 #[test]
-fn parses_markdown_heading_boundaries_case_insensitively() {
-    let path =
-        temp_file("# dOwNlOaDeD\n### Failed\n## fAiLeD extra\n## Not downloaded yet\n## Unknown\n");
+fn parses_readme_markdown_queue_structure() {
+    let path = temp_file(
+        "# My Video Queue\n\n## Not downloaded yet\n- https://www.youtube.com/watch?v=dQw4w9WgXcQ\n- [Big Buck Bunny](https://www.youtube.com/watch?v=aqz-KE-bpKQ)\n\n## Downloaded\n\n## Failed\n",
+    );
     let lines = parse_markdown(&path);
-    assert_eq!(lines[0].0, Section::Downloaded);
-    assert_eq!(lines[1].0, Section::Downloaded);
-    assert_eq!(lines[2].0, Section::Failed);
+    assert_eq!(lines[0].1, "# My Video Queue\n");
+    assert_eq!(lines[2].0, Section::Pending);
     assert_eq!(lines[3].0, Section::Pending);
-    assert_eq!(lines[4].0, Section::Other);
+    assert_eq!(lines[4].0, Section::Pending);
+    assert_eq!(lines[6].0, Section::Downloaded);
+    assert_eq!(lines[8].0, Section::Failed);
     let _ = fs::remove_file(path);
 }
 

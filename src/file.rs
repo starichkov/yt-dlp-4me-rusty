@@ -126,14 +126,14 @@ fn header_kind(line: &str) -> Option<Section> {
     if hashes == 0 || hashes > 2 || s.chars().nth(hashes) == Some('#') {
         return None;
     }
-    let name = s[hashes..].trim();
-    if starts_with_ignore_ascii_case(name, DOWNLOADED_HEADER) {
+    let name = s[hashes..].trim().trim_end_matches('#').trim_end();
+    if name.eq_ignore_ascii_case(DOWNLOADED_HEADER) {
         Some(Section::Downloaded)
-    } else if starts_with_ignore_ascii_case(name, FAILED_HEADER) {
+    } else if name.eq_ignore_ascii_case(FAILED_HEADER) {
         Some(Section::Failed)
-    } else if starts_with_ignore_ascii_case(name, PENDING_HEADER) {
+    } else if name.eq_ignore_ascii_case(PENDING_HEADER) {
         Some(Section::Pending)
-    } else if starts_with_ignore_ascii_case(name, REDOWNLOAD_HEADER) {
+    } else if name.eq_ignore_ascii_case(REDOWNLOAD_HEADER) {
         Some(Section::Redownload)
     } else {
         Some(Section::Other)
@@ -144,13 +144,6 @@ const DOWNLOADED_HEADER: &str = "downloaded";
 const FAILED_HEADER: &str = "failed";
 const PENDING_HEADER: &str = "not downloaded yet";
 const REDOWNLOAD_HEADER: &str = "needs redownload";
-
-fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
-    value
-        .as_bytes()
-        .get(..prefix.len())
-        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix.as_bytes()))
-}
 
 fn split_lines_with_newline(content: &str) -> Vec<String> {
     let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
@@ -163,18 +156,28 @@ fn split_lines_with_newline(content: &str) -> Vec<String> {
     lines
 }
 
+/// Parses a Markdown queue into `(section, line)` pairs, returning read errors.
+pub fn try_parse_markdown(path: impl AsRef<Path>) -> io::Result<Vec<(Section, String)>> {
+    MarkdownFile::read(path.as_ref()).map(|file| file.lines)
+}
+
 /// Parses a Markdown queue into `(section, line)` pairs.
+///
+/// This compatibility wrapper returns an empty vector when the file cannot be read.
 pub fn parse_markdown(path: impl AsRef<Path>) -> Vec<(Section, String)> {
-    MarkdownFile::read(path.as_ref())
-        .map(|file| file.lines)
-        .unwrap_or_default()
+    try_parse_markdown(path).unwrap_or_default()
+}
+
+/// Parses a plain-text URL inbox into `(section, line)` pairs, returning read errors.
+pub fn try_parse_text(path: impl AsRef<Path>) -> io::Result<Vec<(Section, String)>> {
+    TextFile::read(path.as_ref()).map(|file| file.lines)
 }
 
 /// Parses a plain-text URL inbox into `(section, line)` pairs.
+///
+/// This compatibility wrapper returns an empty vector when the file cannot be read.
 pub fn parse_text(path: impl AsRef<Path>) -> Vec<(Section, String)> {
-    TextFile::read(path.as_ref())
-        .map(|file| file.lines)
-        .unwrap_or_default()
+    try_parse_text(path).unwrap_or_default()
 }
 
 /// Extracts the first HTTP or HTTPS URL from a Markdown line.

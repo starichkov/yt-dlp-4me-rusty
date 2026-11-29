@@ -10,7 +10,10 @@ mod file;
 mod media;
 mod media_rules;
 
-pub use file::{MarkdownFile, QueueFile, TextFile, extract_link, parse_markdown, parse_text};
+pub use file::{
+    MarkdownFile, QueueFile, TextFile, extract_link, parse_markdown, parse_text,
+    try_parse_markdown, try_parse_text,
+};
 use file::{is_header, links_in_section, write_lines};
 pub use media::{
     MediaIssue, MediaStatus, RepairStatus, RepairStrategy, check_video, check_video_with_tools,

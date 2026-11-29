@@ -8,50 +8,45 @@ use yt_dlp_4me_rusty::{
     process_queue, repair_video_with_status,
 };
 
+struct Config {
+    input: PathBuf,
+    output: PathBuf,
+    mode: Mode,
+    executable: PathBuf,
+    check_media: bool,
+    repair_media: bool,
+    ffprobe: PathBuf,
+    ffmpeg: PathBuf,
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!(
-            "Usage: {} <queue_file.md|queue_file.txt> <output_directory> [--verify|--retry|--redownload|--check-media|--repair-media] [--yt-dlp-path PATH] [--ffprobe-path PATH] [--ffmpeg-path PATH]",
-            args.first().unwrap_or(&"yt-dlp-4me-rusty".into())
-        );
-        std::process::exit(2);
-    }
-    let input = expand_path(&args[1]);
-    let output = expand_path(&args[2]);
+    let config = match parse_args(&args) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            print_usage(
+                args.first()
+                    .map(String::as_str)
+                    .unwrap_or("yt-dlp-4me-rusty"),
+            );
+            std::process::exit(2);
+        }
+    };
+    let Config {
+        input,
+        output,
+        mode,
+        executable,
+        check_media,
+        repair_media,
+        ffprobe,
+        ffmpeg,
+    } = config;
     if !input.is_file() {
-        eprintln!("Error: Input file '{}' not found.", args[1]);
+        eprintln!("Error: Input file '{}' not found.", input.display());
         std::process::exit(1);
     }
-    let mode = if args.iter().any(|a| a == "--verify") {
-        Mode::Verify
-    } else if args.iter().any(|a| a == "--retry") {
-        Mode::Retry
-    } else if args.iter().any(|a| a == "--redownload") {
-        Mode::Redownload
-    } else {
-        Mode::Download
-    };
-    let executable = args
-        .iter()
-        .position(|a| a == "--yt-dlp-path")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| expand_path(s))
-        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
-    let check_media = args.iter().any(|a| a == "--check-media");
-    let repair_media = args.iter().any(|a| a == "--repair-media");
-    let ffprobe = args
-        .iter()
-        .position(|a| a == "--ffprobe-path")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| expand_path(s))
-        .unwrap_or_else(|| PathBuf::from("ffprobe"));
-    let ffmpeg = args
-        .iter()
-        .position(|a| a == "--ffmpeg-path")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| expand_path(s))
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
     if let Err(e) = fs::create_dir_all(&output) {
         eprintln!("Error creating output directory: {e}");
         std::process::exit(1);
@@ -83,6 +78,68 @@ fn main() {
         bad.len()
     );
     let _ = std::io::stdout().flush();
+}
+
+fn parse_args(args: &[String]) -> Result<Config, String> {
+    if args.len() < 3 {
+        return Err("missing required arguments".into());
+    }
+    let mut mode = None;
+    let mut executable = PathBuf::from("yt-dlp");
+    let mut check_media = false;
+    let mut repair_media = false;
+    let mut ffprobe = PathBuf::from("ffprobe");
+    let mut ffmpeg = PathBuf::from("ffmpeg");
+    let mut index = 3;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--verify" => set_mode(&mut mode, Mode::Verify)?,
+            "--retry" => set_mode(&mut mode, Mode::Retry)?,
+            "--redownload" => set_mode(&mut mode, Mode::Redownload)?,
+            "--check-media" => check_media = true,
+            "--repair-media" => repair_media = true,
+            "--yt-dlp-path" => executable = option_path(args, &mut index, "--yt-dlp-path")?,
+            "--ffprobe-path" => ffprobe = option_path(args, &mut index, "--ffprobe-path")?,
+            "--ffmpeg-path" => ffmpeg = option_path(args, &mut index, "--ffmpeg-path")?,
+            option if option.starts_with('-') => return Err(format!("unknown option '{option}'")),
+            value => return Err(format!("unexpected argument '{value}'")),
+        }
+        index += 1;
+    }
+    Ok(Config {
+        input: expand_path(&args[1]),
+        output: expand_path(&args[2]),
+        mode: mode.unwrap_or(Mode::Download),
+        executable,
+        check_media,
+        repair_media,
+        ffprobe,
+        ffmpeg,
+    })
+}
+
+fn set_mode(mode: &mut Option<Mode>, value: Mode) -> Result<(), String> {
+    if mode.replace(value).is_some() {
+        return Err("download modes cannot be combined".into());
+    }
+    Ok(())
+}
+
+fn option_path(args: &[String], index: &mut usize, option: &str) -> Result<PathBuf, String> {
+    *index += 1;
+    let value = args
+        .get(*index)
+        .ok_or_else(|| format!("option '{option}' requires a value"))?;
+    if value.starts_with('-') {
+        return Err(format!("option '{option}' requires a value"));
+    }
+    Ok(expand_path(value))
+}
+
+fn print_usage(program: &str) {
+    eprintln!(
+        "Usage: {program} <queue_file.md|queue_file.txt> <output_directory> [--verify|--retry|--redownload|--check-media|--repair-media] [--yt-dlp-path PATH] [--ffprobe-path PATH] [--ffmpeg-path PATH]"
+    );
 }
 
 fn process_media(

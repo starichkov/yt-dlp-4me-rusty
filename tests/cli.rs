@@ -63,6 +63,27 @@ fn run_cli(args: &[&Path]) -> Output {
 }
 
 #[test]
+fn rejects_unknown_options_and_conflicting_modes() {
+    let queue = unique_path("yt-dlp-cli-invalid-queue");
+    let output = unique_path("yt-dlp-cli-invalid-output");
+    fs::write(&queue, "## Not downloaded yet\n").unwrap();
+
+    for options in [
+        vec!["--unknown"],
+        vec!["--verify", "--retry"],
+        vec!["--yt-dlp-path"],
+    ] {
+        let mut args = vec![queue.as_path(), output.as_path()];
+        args.extend(options.iter().map(Path::new));
+        let result = run_cli(&args);
+        assert_eq!(result.status.code(), Some(2));
+    }
+
+    let _ = fs::remove_file(queue);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn downloads_pending_link_and_creates_output_directory() {
     let queue = unique_path("yt-dlp-cli-queue");
     let output = unique_path("yt-dlp-cli-output");
