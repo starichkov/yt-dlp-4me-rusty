@@ -88,6 +88,37 @@ fn downloads_pending_link_and_creates_output_directory() {
 }
 
 #[test]
+fn reports_and_removes_duplicates_already_marked_downloaded() {
+    let queue = unique_path("yt-dlp-cli-duplicate-queue");
+    let output = unique_path("yt-dlp-cli-duplicate-output");
+    let executable = fake_downloader(true);
+    fs::write(
+        &queue,
+        "## Downloaded\n- https://example.com/already\n## Not downloaded yet\n- https://example.com/already\n",
+    )
+    .unwrap();
+
+    let result = run_cli(&[&queue, &output, Path::new("--yt-dlp-path"), &executable]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+
+    assert!(result.status.success());
+    assert!(stdout.contains(">>> Removed 1 duplicated link(s):"));
+    assert!(stdout.contains("  [REMOVED] https://example.com/already"));
+    assert!(stdout.contains(">>> Cleanup complete."));
+    assert_eq!(
+        fs::read_to_string(&queue)
+            .unwrap()
+            .matches("https://example.com/already")
+            .count(),
+        1
+    );
+
+    let _ = fs::remove_file(queue);
+    let _ = fs::remove_file(executable);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn verify_and_retry_flags_select_the_expected_sections() {
     let verify_queue = unique_path("yt-dlp-cli-verify");
     let retry_queue = unique_path("yt-dlp-cli-retry");

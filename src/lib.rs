@@ -144,6 +144,7 @@ pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
     let failed = links_in_section(&map, Section::Failed);
     let mut seen = HashSet::new();
     let mut result = Vec::new();
+    let mut removed_links = Vec::new();
     for (section, line) in map {
         let Some(link) = extract_link(&line) else {
             result.push((section, line));
@@ -167,9 +168,19 @@ pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
         };
         if !duplicate {
             result.push((section, line));
+        } else {
+            removed_links.push(link);
         }
     }
-    write_lines(&path, result)
+    write_lines(&path, result)?;
+    if !removed_links.is_empty() {
+        println!(">>> Removed {} duplicated link(s):", removed_links.len());
+        for link in &removed_links {
+            println!("  [REMOVED] {link}");
+        }
+    }
+    println!(">>> Cleanup complete.");
+    Ok(())
 }
 
 /// Removes duplicate URLs from a plain-text inbox, preserving the first occurrence.
