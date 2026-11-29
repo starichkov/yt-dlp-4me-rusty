@@ -90,6 +90,14 @@ pub fn expand_path(value: &str) -> PathBuf {
     }
 }
 
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+    if path == Path::new("~") || path.starts_with("~/") {
+        expand_path(path.to_string_lossy().as_ref())
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn dirs_home() -> PathBuf {
     env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
@@ -101,7 +109,7 @@ pub fn move_link_to_section(
     target: Section,
     source: Section,
 ) -> std::io::Result<()> {
-    let path = expand_path(path.as_ref().to_string_lossy().as_ref());
+    let path = normalize_path(path.as_ref());
     let mut map = MarkdownFile::read(&path)?.lines().to_vec();
     move_link_in_lines(&mut map, link, target, source);
     write_lines(&path, map)
@@ -148,7 +156,7 @@ fn move_link_in_lines(
 /// Removes duplicate links, preferring redownload and downloaded links over
 /// failed and pending links.
 pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
-    let path = expand_path(path.as_ref().to_string_lossy().as_ref());
+    let path = normalize_path(path.as_ref());
     let map = MarkdownFile::read(&path)?.lines().to_vec();
     if map.is_empty() {
         return Ok(());
@@ -199,7 +207,7 @@ pub fn cleanup_markdown(path: impl AsRef<Path>) -> std::io::Result<()> {
 
 /// Removes duplicate URLs from a plain-text inbox, preserving the first occurrence.
 pub fn cleanup_text(path: impl AsRef<Path>) -> std::io::Result<()> {
-    let path = expand_path(path.as_ref().to_string_lossy().as_ref());
+    let path = normalize_path(path.as_ref());
     let file = TextFile::read(&path)?;
     let mut seen = HashSet::new();
     let lines = file
@@ -213,10 +221,11 @@ pub fn cleanup_text(path: impl AsRef<Path>) -> std::io::Result<()> {
 
 /// Removes duplicate URLs using the queue format selected by the file extension.
 pub fn cleanup_queue(path: impl AsRef<Path>) -> std::io::Result<()> {
-    if is_text_path(path.as_ref()) {
-        cleanup_text_states(path.as_ref())
+    let path = normalize_path(path.as_ref());
+    if is_text_path(&path) {
+        cleanup_text_states(&path)
     } else {
-        cleanup_markdown(path)
+        cleanup_markdown(&path)
     }
 }
 
@@ -325,17 +334,18 @@ pub fn process_queue(
     mode: Mode,
     executable: &Path,
 ) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
-    let source_file = queue_path_for_mode(file, mode);
+    let file = normalize_path(file);
+    let source_file = queue_path_for_mode(&file, mode);
     let source = match mode {
         Mode::Download => Section::Pending,
         Mode::Verify => Section::Downloaded,
         Mode::Retry => Section::Failed,
         Mode::Redownload => Section::Redownload,
     };
-    if is_text_path(file) && !source_file.exists() {
+    if is_text_path(&file) && !source_file.exists() {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let map = if is_text_path(file) {
+    let map = if is_text_path(&file) {
         read_queue(&source_file)?
             .lines()
             .iter()
@@ -375,7 +385,7 @@ pub fn process_queue(
             moves.push((link, Section::Failed));
         }
     }
-    apply_queue_moves(file, source, &moves)?;
+    apply_queue_moves(&file, source, &moves)?;
     Ok((ok, bad, skipped))
 }
 
@@ -429,7 +439,7 @@ fn apply_queue_moves(
         }
         Ok(())
     } else {
-        let path = expand_path(path.to_string_lossy().as_ref());
+        let path = normalize_path(path);
         let mut lines = MarkdownFile::read(&path)?.lines().to_vec();
         for (link, target) in moves {
             move_link_in_lines(&mut lines, link, *target, source);

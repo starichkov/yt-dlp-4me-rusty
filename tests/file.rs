@@ -19,20 +19,20 @@ fn plain_text_preserves_crlf_and_adds_final_newline() {
 }
 
 #[test]
-fn queue_file_lines_mut_can_edit_and_write() {
+fn queue_file_set_line_can_edit_and_write() {
     let path = temp_file("old\n");
     let mut file = MarkdownFile::read(&path).unwrap();
-    file.lines_mut()[0].1 = "new\n".into();
+    assert!(file.set_line(0, "new\n".into()));
     file.write(&path).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
     let _ = fs::remove_file(path);
 }
 
 #[test]
-fn text_file_lines_mut_can_edit_and_write() {
+fn text_file_set_line_can_edit_and_write() {
     let path = temp_file("old\n");
     let mut file = TextFile::read(&path).unwrap();
-    file.lines_mut()[0].1 = "new\n".into();
+    assert!(file.set_line(0, "new\n".into()));
     file.write(&path).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
     let _ = fs::remove_file(path);

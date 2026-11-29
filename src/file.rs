@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::{Section, expand_path};
+use crate::{Section, normalize_path};
 
 /// A file-backed queue representation.
 ///
@@ -20,8 +20,10 @@ pub trait QueueFile {
     /// Returns the queue lines together with their logical sections.
     fn lines(&self) -> &[(Section, String)];
 
-    /// Returns mutable queue lines together with their logical sections.
-    fn lines_mut(&mut self) -> &mut Vec<(Section, String)>;
+    /// Replaces the text of one queue line, preserving its logical section.
+    ///
+    /// Returns `true` when `index` identifies an existing line.
+    fn set_line(&mut self, index: usize, line: String) -> bool;
 }
 
 /// The Markdown implementation of [`QueueFile`].
@@ -39,8 +41,7 @@ impl MarkdownFile {
 
 impl QueueFile for MarkdownFile {
     fn read(path: &Path) -> io::Result<Self> {
-        let path = expand_path(path.to_string_lossy().as_ref());
-        let content = fs::read_to_string(path)?;
+        let content = read_content(path)?;
         let mut section = Section::Other;
         let lines = split_lines_with_newline(&content);
         Ok(Self::from_lines(
@@ -57,21 +58,19 @@ impl QueueFile for MarkdownFile {
     }
 
     fn write(&self, path: &Path) -> io::Result<()> {
-        let path = expand_path(path.to_string_lossy().as_ref());
-        let content = self
-            .lines
-            .iter()
-            .map(|(_, line)| line.as_str())
-            .collect::<String>();
-        fs::write(path, content)
+        write_content(path, &self.lines)
     }
 
     fn lines(&self) -> &[(Section, String)] {
         &self.lines
     }
 
-    fn lines_mut(&mut self) -> &mut Vec<(Section, String)> {
-        &mut self.lines
+    fn set_line(&mut self, index: usize, line: String) -> bool {
+        let Some((_, current)) = self.lines.get_mut(index) else {
+            return false;
+        };
+        *current = line;
+        true
     }
 }
 
@@ -90,8 +89,7 @@ impl TextFile {
 
 impl QueueFile for TextFile {
     fn read(path: &Path) -> io::Result<Self> {
-        let path = expand_path(path.to_string_lossy().as_ref());
-        let content = fs::read_to_string(path)?;
+        let content = read_content(path)?;
         let lines = split_lines_with_newline(&content);
         Ok(Self::from_lines(
             lines
@@ -102,22 +100,32 @@ impl QueueFile for TextFile {
     }
 
     fn write(&self, path: &Path) -> io::Result<()> {
-        let path = expand_path(path.to_string_lossy().as_ref());
-        let content = self
-            .lines
-            .iter()
-            .map(|(_, line)| line.as_str())
-            .collect::<String>();
-        fs::write(path, content)
+        write_content(path, &self.lines)
     }
 
     fn lines(&self) -> &[(Section, String)] {
         &self.lines
     }
 
-    fn lines_mut(&mut self) -> &mut Vec<(Section, String)> {
-        &mut self.lines
+    fn set_line(&mut self, index: usize, line: String) -> bool {
+        let Some((_, current)) = self.lines.get_mut(index) else {
+            return false;
+        };
+        *current = line;
+        true
     }
+}
+
+fn read_content(path: &Path) -> io::Result<String> {
+    fs::read_to_string(normalize_path(path))
+}
+
+fn write_content(path: &Path, lines: &[(Section, String)]) -> io::Result<()> {
+    let content = lines
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<String>();
+    fs::write(normalize_path(path), content)
 }
 
 fn header_kind(line: &str) -> Option<Section> {
