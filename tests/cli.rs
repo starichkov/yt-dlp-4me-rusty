@@ -72,6 +72,9 @@ fn rejects_unknown_options_and_conflicting_modes() {
         vec!["--unknown"],
         vec!["--verify", "--retry"],
         vec!["--yt-dlp-path"],
+        vec!["--ffprobe-path"],
+        vec!["--ffmpeg-path"],
+        vec!["unexpected"],
     ] {
         let mut args = vec![queue.as_path(), output.as_path()];
         args.extend(options.iter().map(Path::new));
@@ -80,6 +83,47 @@ fn rejects_unknown_options_and_conflicting_modes() {
     }
 
     let _ = fs::remove_file(queue);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn media_check_can_run_without_processing_the_queue() {
+    let queue = unique_path("yt-dlp-cli-media-only-queue");
+    let output = unique_path("yt-dlp-cli-media-only-output");
+    let video = output.join("video.mp4");
+    let (ffprobe, ffmpeg) = fake_media_tools();
+    fs::create_dir_all(&output).unwrap();
+    fs::write(&video, "input").unwrap();
+    fs::write(
+        &queue,
+        "## Not downloaded yet\n- https://example.com/pending\n",
+    )
+    .unwrap();
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--check-media"),
+        Path::new("--ffprobe-path"),
+        &ffprobe,
+        Path::new("--ffmpeg-path"),
+        &ffmpeg,
+    ]);
+
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("NEEDS REPAIR:"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("Media summary: 0 OK, 0 repaired, 1 needing attention.")
+    );
+    assert_eq!(
+        fs::read_to_string(&queue).unwrap(),
+        "## Not downloaded yet\n- https://example.com/pending\n"
+    );
+
+    for path in [queue, ffprobe, ffmpeg] {
+        let _ = fs::remove_file(path);
+    }
     let _ = fs::remove_dir_all(output);
 }
 

@@ -2,7 +2,7 @@ use std::fs;
 
 use yt_dlp_4me_rusty::{
     MediaStatus, RepairStatus, RepairStrategy, check_video_with_tools, check_videos_with_tools,
-    classify_media, repair_video_with_tools,
+    classify_media, repair_video_with_status, repair_video_with_tools,
 };
 
 #[path = "common/mod.rs"]
@@ -160,5 +160,103 @@ fn media_scan_repairs_video_and_keeps_unrepairable_file_unchanged() {
         } else {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+#[test]
+fn repair_status_handles_files_that_do_not_need_repair() {
+    let video = temp_path("status-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let (probe, ffmpeg) = fake_media_tools("mp4", "", true);
+
+    assert_eq!(
+        repair_video_with_status(&video, MediaStatus::Ok, &probe, &ffmpeg).unwrap(),
+        RepairStatus::Failed("file does not need repair".into())
+    );
+    assert_eq!(
+        repair_video_with_status(
+            &video,
+            MediaStatus::Unrepairable(yt_dlp_4me_rusty::MediaIssue::new(
+                "bad bitstream",
+                RepairStrategy::Redownload,
+            )),
+            &probe,
+            &ffmpeg,
+        )
+        .unwrap(),
+        RepairStatus::Unrepairable("bad bitstream".into())
+    );
+    assert_eq!(
+        repair_video_with_status(
+            &video,
+            MediaStatus::NeedsRepair(yt_dlp_4me_rusty::MediaIssue::new(
+                "bad bitstream",
+                RepairStrategy::Redownload,
+            )),
+            &probe,
+            &ffmpeg,
+        )
+        .unwrap(),
+        RepairStatus::Failed("bad bitstream requires Redownload".into())
+    );
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+
+    for path in [video, probe, ffmpeg] {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn media_tools_and_scan_report_io_errors() {
+    let video = temp_path("missing-tool-video", "mp4");
+    fs::write(&video, "input").unwrap();
+    let missing = temp_path("missing-tool", "sh");
+
+    assert!(check_video_with_tools(&video, &missing, &missing).is_err());
+    assert!(
+        check_videos_with_tools(temp_path("missing-directory", "dir"), &missing, &missing).is_err()
+    );
+
+    let directory = temp_path("scan-extensions", "dir");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("ignored.txt"), "not video").unwrap();
+    fs::create_dir(directory.join("nested")).unwrap();
+    fs::write(directory.join("nested/clip.mp4"), "nested").unwrap();
+    assert!(
+        check_videos_with_tools(&directory, &missing, &missing)
+            .unwrap()
+            .is_empty()
+    );
+
+    let _ = fs::remove_file(video);
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn empty_repair_output_is_rejected_and_original_is_preserved() {
+    let video = temp_path("empty-repair-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let probe = temp_path("empty-repair-probe", "sh");
+    let ffmpeg = temp_path("empty-repair-ffmpeg", "sh");
+    fs::write(&probe, "#!/bin/sh\nprintf 'mpegts\\n'\n").unwrap();
+    fs::write(&ffmpeg, "#!/bin/sh\nexit 0\n").unwrap();
+    for path in [&probe, &ffmpeg] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o755);
+        }
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    assert!(matches!(
+        repair_video_with_tools(&video, &probe, &ffmpeg).unwrap(),
+        RepairStatus::Failed(reason) if reason.contains("ffmpeg repair failed")
+    ));
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+
+    for path in [video, probe, ffmpeg] {
+        let _ = fs::remove_file(path);
     }
 }
