@@ -22,6 +22,7 @@ use std::time::Duration;
 mod file;
 mod media;
 mod media_rules;
+mod notification;
 
 pub use file::{
     MarkdownFile, QueueFile, TextFile, extract_link, parse_markdown, parse_text,
@@ -33,6 +34,7 @@ pub use media::{
     check_videos, check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
     repair_video_with_tools,
 };
+pub use notification::{DownloadNotifier, NativeNotifier, NotificationService};
 
 /// Name of the section containing successfully downloaded links.
 pub const DOWNLOADED: &str = "Downloaded";
@@ -323,11 +325,32 @@ pub fn download_video_with_format_and_args(
     format: Option<&str>,
     yt_dlp_args: &[String],
 ) -> (bool, bool, bool) {
+    let result = download_video_with_options(link, output, executable, format, yt_dlp_args, false);
+    (result.0, result.1, result.2)
+}
+
+/// Runs `yt-dlp` and optionally reports the path printed after a download.
+fn download_video_with_options(
+    link: &str,
+    output: &Path,
+    executable: &Path,
+    format: Option<&str>,
+    yt_dlp_args: &[String],
+    report_path: bool,
+) -> (bool, bool, bool, Option<PathBuf>) {
     println!("\n>>> Starting download: {link}");
     let mut command = Command::new(executable);
     command.args(["--color", "always", "-P"]).arg(output);
     if let Some(format) = format {
         command.args(["-f", format]);
+    }
+    if report_path {
+        command.args([
+            "--print",
+            "after_move:__yt_dlp_4me_filepath__%(filepath)s",
+            "--no-quiet",
+            "--progress",
+        ]);
     }
     command.args(yt_dlp_args);
     command
@@ -346,7 +369,7 @@ pub fn download_video_with_format_and_args(
         .expect("spawn attempt sequence is non-empty");
     let child = child;
     let Ok(mut child) = child else {
-        return (false, false, false);
+        return (false, false, false, None);
     };
     let stdout_thread = child
         .stdout
@@ -356,16 +379,17 @@ pub fn download_video_with_format_and_args(
         .stderr
         .take()
         .map(|stderr| thread::spawn(move || stream_output(stderr, true)));
-    let (stdout_already, stdout_gone) = stdout_thread
+    let stdout_result = stdout_thread
         .and_then(|thread| thread.join().ok())
         .unwrap_or_default();
-    let (stderr_already, stderr_gone) = stderr_thread
+    let stderr_result = stderr_thread
         .and_then(|thread| thread.join().ok())
         .unwrap_or_default();
     (
         child.wait().map(|s| s.success()).unwrap_or(false),
-        stdout_already || stderr_already,
-        stdout_gone || stderr_gone,
+        stdout_result.already || stderr_result.already,
+        stdout_result.gone || stderr_result.gone,
+        stdout_result.path.or(stderr_result.path),
     )
 }
 
@@ -373,11 +397,15 @@ pub fn download_video_with_format_and_args(
 ///
 /// Only a short trailing window is retained, so a phrase split across reads
 /// can still be recognized without buffering an unbounded process output.
-fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
+fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> StreamOutput {
+    const PATH_MARKER: &str = "__yt_dlp_4me_filepath__";
+
     let mut buffer = [0; 4096];
     let mut trailing = String::new();
+    let mut line = String::new();
     let mut already = false;
     let mut gone = false;
+    let mut path = None;
     loop {
         let count = match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
@@ -394,16 +422,40 @@ fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> (bool, bool) {
         trailing.push_str(&text);
         already |= is_already_downloaded(&trailing);
         gone |= is_gone(&trailing);
+        line.push_str(&text);
+        while let Some(end) = line.find('\n') {
+            let current = line[..end].trim_end_matches('\r');
+            if let Some(value) = current.strip_prefix(PATH_MARKER) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    path = Some(PathBuf::from(value));
+                }
+            }
+            line.drain(..=end);
+        }
         let keep = 32;
         if trailing.len() > keep {
             let start = trailing.len() - keep;
             trailing.drain(..start);
         }
     }
-    (
-        already || is_already_downloaded(&trailing),
-        gone || is_gone(&trailing),
-    )
+    if let Some(value) = line.strip_prefix(PATH_MARKER).map(str::trim)
+        && !value.is_empty()
+    {
+        path = Some(PathBuf::from(value));
+    }
+    StreamOutput {
+        already: already || is_already_downloaded(&trailing),
+        gone: gone || is_gone(&trailing),
+        path,
+    }
+}
+
+#[derive(Default)]
+struct StreamOutput {
+    already: bool,
+    gone: bool,
+    path: Option<PathBuf>,
 }
 
 /// Detects the standard `yt-dlp` message for an existing output file.
@@ -432,7 +484,7 @@ pub fn process_queue(
     mode: Mode,
     executable: &Path,
 ) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
-    process_queue_with_args(file, output, mode, executable, &[])
+    process_queue_with_args_and_notifier(file, output, mode, executable, &[], None)
 }
 
 /// Processes queue links while passing additional arguments to `yt-dlp`.
@@ -445,6 +497,35 @@ pub fn process_queue_with_args(
     mode: Mode,
     executable: &Path,
     yt_dlp_args: &[String],
+) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    process_queue_with_args_and_notifier(file, output, mode, executable, yt_dlp_args, None)
+}
+
+/// Processes queue links and notifies a caller after each download attempt.
+///
+/// The notifier is optional so applications can reuse the queue processor
+/// without requiring a desktop notification service. Existing files detected
+/// by `yt-dlp` do not trigger a notification, while failed attempts notify
+/// with the source link.
+pub fn process_queue_with_notifier(
+    file: &Path,
+    output: &Path,
+    mode: Mode,
+    executable: &Path,
+    notifier: Option<&dyn DownloadNotifier>,
+) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    process_queue_with_args_and_notifier(file, output, mode, executable, &[], notifier)
+}
+
+/// Processes queue links while passing downloader arguments and an optional
+/// download notifier.
+pub fn process_queue_with_args_and_notifier(
+    file: &Path,
+    output: &Path,
+    mode: Mode,
+    executable: &Path,
+    yt_dlp_args: &[String],
+    notifier: Option<&dyn DownloadNotifier>,
 ) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
     let file = normalize_path(file);
     let source_file = queue_path_for_mode(&file, mode);
@@ -480,8 +561,14 @@ pub fn process_queue_with_args(
             continue;
         }
         let format = (mode == Mode::Redownload).then_some("bv*+ba/b");
-        let (success, existing, _gone) =
-            download_video_with_format_and_args(&link, output, executable, format, yt_dlp_args);
+        let (success, existing, _gone, downloaded_path) = download_video_with_options(
+            &link,
+            output,
+            executable,
+            format,
+            yt_dlp_args,
+            notifier.is_some(),
+        );
         if success {
             if existing {
                 skipped.push(link.clone());
@@ -491,12 +578,34 @@ pub fn process_queue_with_args(
             if mode != Mode::Verify {
                 apply_queue_moves(&file, source, &[(link.clone(), Section::Downloaded)])?;
             }
+            if !existing && let Some(notifier) = notifier {
+                let file_name = downloaded_path
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| file_name_from_link(&link));
+                notifier.notify_downloaded(&file_name);
+            }
         } else {
             bad.push(link.clone());
             apply_queue_moves(&file, source, &[(link.clone(), Section::Failed)])?;
+            if let Some(notifier) = notifier {
+                notifier.notify_failed(&link);
+            }
         }
     }
     Ok((ok, bad, skipped))
+}
+
+/// Uses the final URL path segment when yt-dlp did not report an output path.
+fn file_name_from_link(link: &str) -> String {
+    let path = link.split(['?', '#']).next().unwrap_or(link);
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or("download")
+        .to_owned()
 }
 
 /// Applies queue moves to either Markdown sections or text state files.

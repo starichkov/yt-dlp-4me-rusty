@@ -4,8 +4,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use yt_dlp_4me_rusty::{
-    MediaStatus, Mode, RepairStatus, check_videos_with_tools, cleanup_queue, expand_path,
-    process_queue_with_args, repair_video_with_status,
+    DownloadNotifier, MediaStatus, Mode, NativeNotifier, NotificationService, RepairStatus,
+    check_videos_with_tools, cleanup_queue, expand_path, process_queue_with_args_and_notifier,
+    repair_video_with_status,
 };
 
 struct Config {
@@ -14,6 +15,7 @@ struct Config {
     mode: Mode,
     executable: PathBuf,
     yt_dlp_args: Vec<String>,
+    notify: bool,
     check_media: bool,
     repair_media: bool,
     ffprobe: PathBuf,
@@ -42,6 +44,7 @@ fn main() {
         mode,
         executable,
         yt_dlp_args,
+        notify,
         check_media,
         repair_media,
         ffprobe,
@@ -68,14 +71,30 @@ fn main() {
         eprintln!("Error reading input file '{}': {e}", args[1]);
         std::process::exit(1);
     }
-    let (ok, bad, skipped) =
-        match process_queue_with_args(&input, &output, mode, &executable, &yt_dlp_args) {
-            Ok(result) => result,
-            Err(e) => {
-                eprintln!("Error processing input file '{}': {e}", args[1]);
-                std::process::exit(1);
-            }
-        };
+    let notification_service = notify.then(|| NotificationService::new(NativeNotifier));
+    let notifier = notification_service
+        .as_ref()
+        .map(|service| service as &dyn DownloadNotifier);
+    let result = process_queue_with_args_and_notifier(
+        &input,
+        &output,
+        mode,
+        &executable,
+        &yt_dlp_args,
+        notifier,
+    );
+    if let Some(service) = notification_service {
+        if service.shutdown().is_err() {
+            eprintln!("Warning: notification service stopped unexpectedly");
+        }
+    }
+    let (ok, bad, skipped) = match result {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("Error processing input file '{}': {e}", args[1]);
+            std::process::exit(1);
+        }
+    };
     println!(
         "\n========================================\nDOWNLOAD SUMMARY\n========================================\nSuccessfully downloaded: {}\nAlready existed: {}\nFailed: {}\n========================================",
         ok.len(),
@@ -99,6 +118,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut mode = None;
     let mut executable = PathBuf::from("yt-dlp");
     let mut yt_dlp_args = Vec::new();
+    let mut notify = false;
     let mut check_media = false;
     let mut repair_media = false;
     let mut ffprobe = PathBuf::from("ffprobe");
@@ -109,6 +129,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--verify" => set_mode(&mut mode, Mode::Verify)?,
             "--retry" => set_mode(&mut mode, Mode::Retry)?,
             "--redownload" => set_mode(&mut mode, Mode::Redownload)?,
+            "--notify" => notify = true,
             "--check-media" => check_media = true,
             "--repair-media" => repair_media = true,
             "--yt-dlp-path" => executable = option_path(args, &mut index, "--yt-dlp-path")?,
@@ -125,6 +146,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         mode: mode.unwrap_or(Mode::Download),
         executable,
         yt_dlp_args,
+        notify,
         check_media,
         repair_media,
         ffprobe,

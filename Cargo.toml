@@ -13,6 +13,7 @@ keywords = ["yt-dlp", "markdown", "queue", "downloader", "cli"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+notify-rust = "=4.11.7"
 
 [[bench]]
 name = "queue_processing"

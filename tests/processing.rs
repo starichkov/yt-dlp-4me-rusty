@@ -1,14 +1,63 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use yt_dlp_4me_rusty::{Mode, cleanup_queue, download_video, parse_text, process_queue};
+use yt_dlp_4me_rusty::{
+    DownloadNotifier, Mode, NotificationService, cleanup_queue, download_video, parse_text,
+    process_queue, process_queue_with_notifier,
+};
 
 #[path = "common/mod.rs"]
 mod common;
 
 use common::{companion_path, fake_downloader, temp_file, temp_path, write_executable};
+
+struct RecordingNotifier {
+    downloaded: Mutex<Vec<String>>,
+    failed: Mutex<Vec<String>>,
+}
+
+impl DownloadNotifier for RecordingNotifier {
+    fn notify_downloaded(&self, file_name: &str) {
+        self.downloaded.lock().unwrap().push(file_name.to_owned());
+    }
+
+    fn notify_failed(&self, link: &str) {
+        self.failed.lock().unwrap().push(link.to_owned());
+    }
+}
+
+struct EventRecordingNotifier(Arc<Mutex<Vec<String>>>);
+
+impl DownloadNotifier for EventRecordingNotifier {
+    fn notify_downloaded(&self, file_name: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("downloaded:{file_name}"));
+    }
+
+    fn notify_failed(&self, link: &str) {
+        self.0.lock().unwrap().push(format!("failed:{link}"));
+    }
+}
+
+#[test]
+fn notification_service_delivers_queued_events_before_shutdown() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let service = NotificationService::new(EventRecordingNotifier(Arc::clone(&events)));
+
+    service.notify_downloaded("video.mp4");
+    service.notify_failed("https://example.com/video");
+    service.shutdown().unwrap();
+
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        ["downloaded:video.mp4", "failed:https://example.com/video"]
+    );
+}
 
 #[test]
 fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
@@ -387,6 +436,141 @@ fn process_queue_reports_already_downloaded_links_as_skipped() {
 
     let _ = fs::remove_file(queue);
     let _ = fs::remove_file(executable);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_notifies_with_the_downloaded_file_name() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-output", "dir");
+    let executable = temp_path("yt-dlp-notification", "sh");
+    write_executable(
+        &executable,
+        "#!/bin/sh\nprintf '%s\\n' '__yt_dlp_4me_filepath__/video.mp4'\n",
+    );
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    };
+
+    let result = process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    assert_eq!(result.0, vec!["https://example.com/video"]);
+    assert_eq!(
+        notifier.downloaded.lock().unwrap().as_slice(),
+        ["video.mp4"]
+    );
+    assert!(notifier.failed.lock().unwrap().is_empty());
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_keeps_progress_enabled_for_notifications() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-progress-output", "dir");
+    let arguments = temp_path("yt-dlp-notification-progress-arguments", "txt");
+    let executable = temp_path("yt-dlp-notification-progress", "sh");
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '__yt_dlp_4me_filepath__/video.mp4'\n",
+            arguments.display()
+        ),
+    );
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    };
+
+    process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    let args = fs::read_to_string(&arguments).unwrap();
+    assert!(args.lines().any(|line| line == "--progress"));
+    assert!(args.lines().any(|line| line == "--no-quiet"));
+    assert!(args.lines().any(|line| line == "--print"));
+
+    for path in [queue, arguments, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_does_not_notify_for_existing_downloads() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-existing-output", "dir");
+    let executable = fake_downloader("has already been downloaded", true);
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    };
+
+    process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    assert!(notifier.downloaded.lock().unwrap().is_empty());
+    assert!(notifier.failed.lock().unwrap().is_empty());
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_notifies_for_failed_downloads() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-failed-output", "dir");
+    let executable = fake_downloader("download failed", false);
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+    };
+
+    let result = process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    assert!(result.0.is_empty());
+    assert_eq!(result.1, ["https://example.com/video"]);
+    assert!(notifier.downloaded.lock().unwrap().is_empty());
+    assert_eq!(
+        notifier.failed.lock().unwrap().as_slice(),
+        ["https://example.com/video"]
+    );
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
     let _ = fs::remove_dir_all(output);
 }
 

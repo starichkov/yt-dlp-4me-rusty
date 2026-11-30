@@ -20,9 +20,10 @@ A Rust command-line wrapper for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) tha
 - Relative paths and `~/` path expansion.
 - Custom `yt-dlp` executable paths.
 - Pass-through of arbitrary `yt-dlp` options and their values.
+- Optional native desktop notifications after each new download.
 - Media integrity checks for MPEG-TS containers and decode errors.
 - In-place stream-copy repair for repairable media files.
-- No Rust runtime dependencies beyond the standard library.
+- Uses the standard library plus the optional native notification backend.
 
 ## Requirements
 
@@ -106,6 +107,21 @@ yt-dlp-4me-rusty videos.md ./downloads --verify --check-media --repair-media
 ```bash
 yt-dlp-4me-rusty videos.md ~/Videos --yt-dlp-path ~/bin/yt-dlp
 ```
+
+### Download notifications
+
+Pass `--notify` to send a native operating-system notification after each new
+download:
+
+```bash
+yt-dlp-4me-rusty videos.md ./downloads --notify
+```
+
+Successful downloads use the standard `emblem-success` icon and say
+`File successfully downloaded: {FILE_NAME}`. Failed downloads use the standard
+`dialog-warning` icon and report the source link. Files that `yt-dlp` reports as
+already present do not trigger a notification. Notifications are queued for a
+dedicated in-process service and drained before the command exits.
 
 Use `cargo run --` instead of the installed command when developing:
 
