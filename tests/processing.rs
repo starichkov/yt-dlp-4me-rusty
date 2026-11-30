@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -6,7 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use yt_dlp_4me_rusty::{
     DEFAULT_FORMAT, DownloadNotifier, Mode, NotificationService, cleanup_queue, download_video,
-    parse_text, process_queue, process_queue_with_args, process_queue_with_notifier,
+    download_video_with_args, download_video_with_format, parse_text, process_queue,
+    process_queue_with_args, process_queue_with_notifier,
 };
 
 #[path = "common/mod.rs"]
@@ -539,6 +542,39 @@ fn process_queue_notifies_with_the_downloaded_file_name() {
 }
 
 #[test]
+fn process_queue_notifies_with_a_name_derived_from_urls_without_output_paths() {
+    let queue = temp_file(
+        "## Not downloaded yet\n- https://example.com/path/video.mp4?download=1\n- https://example.com/path/clip#part-2\n",
+    );
+    let output = temp_path("yt-dlp-notification-fallback-output", "dir");
+    let executable = fake_downloader("download complete", true);
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
+    };
+
+    process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    assert_eq!(
+        notifier.downloaded.lock().unwrap().as_slice(),
+        ["video.mp4", "clip"]
+    );
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn process_queue_keeps_progress_enabled_for_notifications() {
     let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
     let output = temp_path("yt-dlp-notification-progress-output", "dir");
@@ -637,6 +673,39 @@ fn process_queue_notifies_for_failed_downloads() {
     for path in [queue, executable] {
         let _ = fs::remove_file(path);
     }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn downloader_convenience_wrappers_report_process_start_failures() {
+    let output = temp_path("yt-dlp-wrapper-output", "dir");
+    let missing = temp_path("yt-dlp-wrapper-missing", "sh");
+    let args = ["--no-warnings".to_owned()];
+
+    assert_eq!(
+        download_video_with_format("https://example.com/video", &output, &missing, Some("best")),
+        (false, false, false)
+    );
+    assert_eq!(
+        download_video_with_args("https://example.com/video", &output, &missing, &args),
+        (false, false, false)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn downloader_retries_when_the_executable_is_busy() {
+    let output = temp_path("yt-dlp-busy-output", "dir");
+    let executable = fake_downloader("unreachable", true);
+    let busy = OpenOptions::new().write(true).open(&executable).unwrap();
+
+    assert_eq!(
+        download_video("https://example.com/video", &output, &executable),
+        (false, false, false)
+    );
+
+    drop(busy);
+    let _ = fs::remove_file(executable);
     let _ = fs::remove_dir_all(output);
 }
 

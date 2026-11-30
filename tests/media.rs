@@ -1,8 +1,9 @@
 use std::fs;
 
 use yt_dlp_4me_rusty::{
-    MediaStatus, RepairStatus, RepairStrategy, check_video_with_tools, check_videos_with_tools,
-    classify_media, repair_video_with_status, repair_video_with_tools,
+    MediaIssue, MediaStatus, RepairStatus, RepairStrategy, check_video, check_video_with_tools,
+    check_videos, check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
+    repair_video_with_tools,
 };
 
 #[path = "common/mod.rs"]
@@ -232,6 +233,20 @@ fn media_tools_and_scan_report_io_errors() {
 }
 
 #[test]
+fn default_media_wrappers_use_the_default_tool_names() {
+    let directory = temp_path("default-media-tools", "dir");
+    fs::create_dir(&directory).unwrap();
+    assert!(check_videos(&directory).unwrap().is_empty());
+
+    let video = directory.join("video.mp4");
+    fs::write(&video, "input").unwrap();
+    let _ = check_video(&video);
+    let _ = repair_video(&video);
+
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
 fn empty_repair_output_is_rejected_and_original_is_preserved() {
     let video = temp_path("empty-repair-video", "mp4");
     fs::write(&video, "original").unwrap();
@@ -249,6 +264,77 @@ fn empty_repair_output_is_rejected_and_original_is_preserved() {
     for path in [video, probe, ffmpeg] {
         let _ = fs::remove_file(path);
     }
+}
+
+#[test]
+fn repair_process_start_failure_preserves_the_original_file() {
+    let video = temp_path("repair-start-failure-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let missing = temp_path("repair-start-failure-tool", "sh");
+    let status =
+        MediaStatus::NeedsRepair(MediaIssue::new("bad container", RepairStrategy::StreamCopy));
+
+    assert!(repair_video_with_status(&video, status, &missing, &missing).is_err());
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+    let _ = fs::remove_file(video);
+}
+
+#[test]
+fn repair_validation_tool_start_failures_preserve_the_original_file() {
+    let video = temp_path("repair-validation-start-video", "mp4");
+    fs::write(&video, "original").unwrap();
+    let probe = temp_path("repair-validation-start-probe", "sh");
+    let ffmpeg = temp_path("repair-validation-start-ffmpeg", "sh");
+    let missing_probe = temp_path("repair-validation-missing-probe", "sh");
+    write_executable(&probe, "#!/bin/sh\nprintf 'mp4\\n'\n");
+    write_executable(
+        &ffmpeg,
+        "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then exit 0; fi\nprintf repaired > \"${11}\"\n",
+    );
+
+    let status =
+        MediaStatus::NeedsRepair(MediaIssue::new("bad container", RepairStrategy::StreamCopy));
+    assert!(matches!(
+        repair_video_with_status(&video, status.clone(), &missing_probe, &ffmpeg).unwrap(),
+        RepairStatus::Failed(reason) if reason.contains("No such file")
+    ));
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+
+    write_executable(
+        &ffmpeg,
+        format!(
+            "#!/bin/sh\nprintf repaired > \"${{11}}\"\nrm '{}'\n",
+            ffmpeg.display()
+        ),
+    );
+    assert!(matches!(
+        repair_video_with_status(&video, status, &probe, &ffmpeg).unwrap(),
+        RepairStatus::Failed(reason) if reason.contains("No such file")
+    ));
+    assert_eq!(fs::read_to_string(&video).unwrap(), "original");
+
+    remove_files([video, probe, ffmpeg]);
+}
+
+#[test]
+fn repair_rename_failure_preserves_the_original_directory() {
+    let video = temp_path("repair-rename-failure-video", "mp4");
+    fs::create_dir(&video).unwrap();
+    let probe = temp_path("repair-rename-failure-probe", "sh");
+    let ffmpeg = temp_path("repair-rename-failure-ffmpeg", "sh");
+    write_executable(&probe, "#!/bin/sh\nprintf 'mp4\\n'\n");
+    write_executable(
+        &ffmpeg,
+        "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then exit 0; fi\nprintf repaired > \"${11}\"\n",
+    );
+    let status =
+        MediaStatus::NeedsRepair(MediaIssue::new("bad container", RepairStrategy::StreamCopy));
+
+    assert!(repair_video_with_status(&video, status, &probe, &ffmpeg).is_err());
+    assert!(video.is_dir());
+
+    remove_files([probe, ffmpeg]);
+    let _ = fs::remove_dir_all(video);
 }
 
 #[test]

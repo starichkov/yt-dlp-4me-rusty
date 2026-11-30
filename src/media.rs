@@ -294,7 +294,10 @@ pub fn repair_video_with_status(
             "{reason}: repaired output failed validation: {validation}"
         )));
     }
-    std::fs::rename(temporary, path)?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(RepairStatus::Repaired)
 }
 

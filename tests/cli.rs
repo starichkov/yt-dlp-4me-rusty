@@ -476,6 +476,39 @@ fn verify_notifications_preserve_yt_dlp_output() {
 }
 
 #[test]
+fn notify_flag_covers_successful_and_failed_downloads() {
+    for (label, success, summary) in [
+        ("success", true, "Successfully downloaded: 1"),
+        ("failure", false, "Failed: 1"),
+    ] {
+        let queue = unique_path(&format!("yt-dlp-cli-notify-{label}-queue"));
+        let output = unique_path(&format!("yt-dlp-cli-notify-{label}-output"));
+        let executable = fake_downloader(success);
+        fs::write(
+            &queue,
+            "## Not downloaded yet\n- https://example.com/video\n",
+        )
+        .unwrap();
+
+        let result = run_cli(&[
+            &queue,
+            &output,
+            Path::new("--notify"),
+            Path::new("--yt-dlp-path"),
+            &executable,
+        ]);
+
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains(summary));
+
+        for path in [queue, executable] {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir_all(output);
+    }
+}
+
+#[test]
 fn verify_can_be_combined_with_media_check_and_repair() {
     let queue = unique_path("yt-dlp-cli-verify-media-queue");
     let output = unique_path("yt-dlp-cli-verify-media-output");
