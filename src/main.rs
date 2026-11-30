@@ -83,10 +83,10 @@ fn main() {
         &yt_dlp_args,
         notifier,
     );
-    if let Some(service) = notification_service {
-        if service.shutdown().is_err() {
-            eprintln!("Warning: notification service stopped unexpectedly");
-        }
+    if let Some(service) = notification_service
+        && service.shutdown().is_err()
+    {
+        eprintln!("Warning: notification service stopped unexpectedly");
     }
     let (ok, bad, skipped) = match result {
         Ok(result) => result,
