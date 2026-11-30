@@ -122,8 +122,9 @@ fn forwards_yt_dlp_options_and_values() {
         .lines()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    assert_eq!(&args[4..6], ["-f", "bv+ba/b"]);
     assert_eq!(
-        &args[4..8],
+        &args[6..10],
         ["--throttled-rate", "1M", "--http-chunk-size", "10M"]
     );
     assert_eq!(

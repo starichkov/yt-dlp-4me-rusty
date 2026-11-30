@@ -5,8 +5,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use yt_dlp_4me_rusty::{
-    DownloadNotifier, Mode, NotificationService, cleanup_queue, download_video, parse_text,
-    process_queue, process_queue_with_notifier,
+    DEFAULT_FORMAT, DownloadNotifier, Mode, NotificationService, cleanup_queue, download_video,
+    parse_text, process_queue, process_queue_with_args, process_queue_with_notifier,
 };
 
 #[path = "common/mod.rs"]
@@ -80,7 +80,7 @@ fn notification_service_delivers_queued_events_before_shutdown() {
 }
 
 #[test]
-fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
+fn queue_processing_uses_default_format_and_moves_redownload_link_to_downloaded() {
     let queue = temp_file("## Needs redownload\n- https://example.com/broken\n");
     let output = temp_path("yt-dlp-redownload-output", "dir");
     let arguments = temp_path("yt-dlp-redownload-arguments", "txt");
@@ -103,7 +103,49 @@ fn redownload_mode_uses_reliable_format_and_moves_link_to_downloaded() {
     );
     let args = fs::read_to_string(&arguments).unwrap();
     assert!(args.lines().any(|line| line == "-f"));
-    assert!(args.lines().any(|line| line == "bv*+ba/b"));
+    assert!(args.lines().any(|line| line == DEFAULT_FORMAT));
+
+    for path in [queue, arguments, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn explicit_format_option_overrides_default_format() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-format-override-output", "dir");
+    let arguments = temp_path("yt-dlp-format-override-arguments", "txt");
+    let executable = temp_path("yt-dlp-format-override", "sh");
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            arguments.display()
+        ),
+    );
+
+    let result = process_queue_with_args(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        &["--format".to_owned(), "worst".to_owned()],
+    )
+    .unwrap();
+
+    assert_eq!(result.0, vec!["https://example.com/video"]);
+    let args = fs::read_to_string(&arguments)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(args.iter().filter(|arg| arg.as_str() == "-f").count(), 0);
+    assert_eq!(
+        args.iter().filter(|arg| arg.as_str() == "--format").count(),
+        1
+    );
+    assert!(args.windows(2).any(|pair| pair == ["--format", "worst"]));
 
     for path in [queue, arguments, executable] {
         let _ = fs::remove_file(path);
@@ -156,7 +198,7 @@ fn persists_each_download_before_processing_the_next_link() {
     write_executable(
         &executable,
         format!(
-            "#!/bin/sh\ncase \"$5\" in\n  *first) exit 0 ;;\n  *second) printf started > '{}' ; sleep 2 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$7\" in\n  *first) exit 0 ;;\n  *second) printf started > '{}' ; sleep 2 ;;\nesac\n",
             second_started.display()
         ),
     );

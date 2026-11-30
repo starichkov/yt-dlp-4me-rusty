@@ -14,7 +14,7 @@ A Rust command-line wrapper for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) tha
 - Automatic movement of links after successful or failed downloads.
 - Duplicate cleanup with redownload and downloaded links taking priority over failed and pending links.
 - Download, verify, retry, and redownload modes.
-- Dedicated redownload mode using `bv*+ba/b` format selection.
+- Explicit best-quality format selection using separate video and audio streams.
 - Plain URLs, Markdown links, and list items are supported.
 - Live `yt-dlp` output and a session summary.
 - Relative paths and `~/` path expansion.
@@ -29,6 +29,7 @@ A Rust command-line wrapper for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) tha
 
 - Rust stable toolchain (for building from source).
 - A working `yt-dlp` executable on `PATH`, or a path supplied with `--yt-dlp-path`.
+- `ffmpeg` on `PATH` when yt-dlp must merge separate video and audio streams.
 
 Install `yt-dlp` using the [official instructions](https://github.com/yt-dlp/yt-dlp#installation). The wrapper invokes it as an external process and does not provide a downloader itself.
 
@@ -143,6 +144,18 @@ yt-dlp-4me-rusty videos.md ./downloads --throttled-rate 1M --http-chunk-size 10M
 
 The wrapper's own options, such as `--verify`, `--retry`, and
 `--yt-dlp-path`, continue to be handled by the wrapper and are not forwarded.
+
+### Format selection
+
+Every download uses yt-dlp's `bv+ba/b` selector by default. This chooses the
+best available separate video and audio streams and falls back to the best
+combined format. `ffmpeg` is required when separate streams need to be merged.
+To use a different selector, pass `-f` or `--format`; the explicit option is
+forwarded to yt-dlp and takes precedence over the wrapper default:
+
+```bash
+yt-dlp-4me-rusty videos.md ./downloads --format "bestvideo[height<=1080]+bestaudio/best"
+```
 
 ## Queue formats
 

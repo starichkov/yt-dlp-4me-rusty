@@ -44,6 +44,8 @@ pub const FAILED: &str = "Failed";
 pub const PENDING: &str = "Not downloaded yet";
 /// Name of the section containing links whose media must be downloaded again.
 pub const REDOWNLOAD: &str = "Needs redownload";
+/// Explicit yt-dlp selector for the best separate video and audio streams.
+pub const DEFAULT_FORMAT: &str = "bv+ba/b";
 
 /// A logical section in the Markdown queue.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -287,9 +289,12 @@ pub fn download_video(link: &str, output: &Path, executable: &Path) -> (bool, bo
 
 /// Runs `yt-dlp` with an optional format selector.
 ///
-/// When `format` is `Some`, its value is passed as the argument to `yt-dlp`'s
-/// `-f` option. Process-start failures and non-zero exits are represented by
-/// `success == false` rather than returned as an I/O error.
+/// When `format` is `Some`, its value is used as the format unless the
+/// additional arguments already contain an explicit `-f` or `--format`
+/// option. When it is `None`, [`DEFAULT_FORMAT`] is used unless those
+/// arguments contain an explicit selector. Process-start failures and
+/// non-zero exits are represented by `success == false` rather than returned
+/// as an I/O error.
 pub fn download_video_with_format(
     link: &str,
     output: &Path,
@@ -317,7 +322,8 @@ pub fn download_video_with_args(
 /// Runs `yt-dlp` with an optional format selector and arbitrary extra arguments.
 ///
 /// The extra arguments are passed unchanged after the wrapper's standard
-/// arguments and any format selector, and before the URL.
+/// arguments and any default format selector, and before the URL. An explicit
+/// `-f` or `--format` in `yt_dlp_args` takes precedence over the default.
 pub fn download_video_with_format_and_args(
     link: &str,
     output: &Path,
@@ -341,6 +347,11 @@ fn download_video_with_options(
     println!("\n>>> Starting download: {link}");
     let mut command = Command::new(executable);
     command.args(["--color", "always", "-P"]).arg(output);
+    let format = if has_format_selector(yt_dlp_args) {
+        None
+    } else {
+        format.or(Some(DEFAULT_FORMAT))
+    };
     if let Some(format) = format {
         command.args(["-f", format]);
     }
@@ -468,6 +479,16 @@ fn is_gone(line: &str) -> bool {
     line.contains("HTTP Error 410") || line.contains("410 Gone")
 }
 
+/// Detects the yt-dlp options that select a format explicitly.
+fn has_format_selector(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == "-f"
+            || arg == "--format"
+            || arg.starts_with("--format=")
+            || (arg.starts_with("-f") && arg.len() > 2)
+    })
+}
+
 /// Processes links in the section selected by `mode` until no links remain.
 ///
 /// Returns `(downloaded, failed, skipped)`. Successful downloads move to
@@ -561,12 +582,11 @@ pub fn process_queue_with_args_and_notifier(
         if !processed.insert(link.clone()) {
             continue;
         }
-        let format = (mode == Mode::Redownload).then_some("bv*+ba/b");
         let (success, existing, _gone, downloaded_path) = download_video_with_options(
             &link,
             output,
             executable,
-            format,
+            None,
             yt_dlp_args,
             notifier.is_some(),
         );
