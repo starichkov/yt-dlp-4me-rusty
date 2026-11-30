@@ -1,8 +1,11 @@
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Section, normalize_path};
+
+static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A file-backed queue representation.
 ///
@@ -147,13 +150,38 @@ fn read_content(path: &Path) -> io::Result<String> {
     fs::read_to_string(normalize_path(path))
 }
 
-/// Serializes parsed lines verbatim and writes them after path normalization.
+/// Serializes parsed lines verbatim and atomically replaces the normalized path.
 fn write_content(path: &Path, lines: &[(Section, String)]) -> io::Result<()> {
     let content = lines
         .iter()
         .map(|(_, line)| line.as_str())
         .collect::<String>();
-    fs::write(normalize_path(path), content)
+    let path = normalize_path(path);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = parent.join(format!(
+        ".{file_name}.writing-{}-{}",
+        std::process::id(),
+        WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        if let Ok(metadata) = fs::metadata(&path) {
+            fs::set_permissions(&temporary, metadata.permissions())?;
+        }
+        fs::rename(&temporary, path)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Converts a level-one or level-two Markdown heading into a queue section.

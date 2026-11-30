@@ -34,7 +34,9 @@ pub use media::{
     check_videos, check_videos_with_tools, classify_media, repair_video, repair_video_with_status,
     repair_video_with_tools,
 };
-pub use notification::{DownloadNotifier, NativeNotifier, NotificationService};
+pub use notification::{
+    BackendNotifier, DownloadNotifier, NativeNotifier, NotificationBackend, NotificationService,
+};
 
 /// Name of the section containing successfully downloaded links.
 pub const DOWNLOADED: &str = "Downloaded";

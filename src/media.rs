@@ -6,8 +6,10 @@
 //! are validated before the original file is replaced.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use crate::media_rules::{
     classify_media as classify_media_result, diagnostics_are_valid_after_repair,
@@ -103,23 +105,25 @@ pub fn check_video_with_tools(
     ffmpeg: &Path,
 ) -> std::io::Result<MediaStatus> {
     let path = path.as_ref();
-    let probe = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=format_name",
-            "-of",
-            "default=nw=1:nk=1",
-        ])
-        .arg(path)
-        .output()?;
+    let probe = command_output_with_retry(
+        Command::new(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=format_name",
+                "-of",
+                "default=nw=1:nk=1",
+            ])
+            .arg(path),
+    )?;
     let format = String::from_utf8_lossy(&probe.stdout);
-    let decode = Command::new(ffmpeg)
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-f", "null", "-"])
-        .output()?;
+    let decode = command_output_with_retry(
+        Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-f", "null", "-"]),
+    )?;
     let diagnostics = String::from_utf8_lossy(&decode.stderr).trim().to_owned();
     Ok(classify_media_result(
         &format,
@@ -167,8 +171,9 @@ pub fn check_videos_with_tools(
     ffmpeg: &Path,
 ) -> std::io::Result<Vec<(PathBuf, MediaStatus)>> {
     let mut files = std::fs::read_dir(directory.as_ref())?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|path| {
             path.is_file()
                 && path.extension().is_some_and(|extension| {
@@ -201,7 +206,10 @@ pub fn check_videos_with_tools(
         });
         jobs.collect::<Vec<_>>()
             .into_iter()
-            .map(|job| job.join().expect("media check worker panicked"))
+            .map(|job| {
+                job.join()
+                    .map_err(|_| std::io::Error::other("media check worker panicked"))?
+            })
             .collect::<std::io::Result<Vec<_>>>()
             .map(|chunks| chunks.into_iter().flatten().collect())
     })
@@ -275,12 +283,13 @@ pub fn repair_video_with_status(
         REPAIR_COUNTER.fetch_add(1, Ordering::Relaxed),
         extension,
     ));
-    let result = Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(path)
-        .args(["-c", "copy", "-movflags", "+faststart"])
-        .arg(&temporary)
-        .output()?;
+    let result = command_output_with_retry(
+        Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(path)
+            .args(["-c", "copy", "-movflags", "+faststart"])
+            .arg(&temporary),
+    )?;
     if !result.status.success() || !temporary.is_file() || std::fs::metadata(&temporary)?.len() == 0
     {
         let _ = std::fs::remove_file(&temporary);
@@ -303,28 +312,30 @@ pub fn repair_video_with_status(
 
 /// Validates a repaired file with both container probing and full decoding.
 fn validate_video(path: &Path, ffprobe: &Path, ffmpeg: &Path) -> Result<(), String> {
-    let probe = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=format_name",
-            "-of",
-            "default=nw=1:nk=1",
-        ])
-        .arg(path)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let probe = command_output_with_retry(
+        Command::new(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=format_name",
+                "-of",
+                "default=nw=1:nk=1",
+            ])
+            .arg(path),
+    )
+    .map_err(|error| error.to_string())?;
     let format = String::from_utf8_lossy(&probe.stdout).trim().to_owned();
     if !probe.status.success() || format.is_empty() {
         return Err("ffprobe could not identify a container".into());
     }
-    let decode = Command::new(ffmpeg)
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-f", "null", "-"])
-        .output()
-        .map_err(|error| error.to_string())?;
+    let decode = command_output_with_retry(
+        Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-f", "null", "-"]),
+    )
+    .map_err(|error| error.to_string())?;
     let diagnostics = String::from_utf8_lossy(&decode.stderr).trim().to_owned();
     if !decode.status.success() {
         return Err(if diagnostics.is_empty() {
@@ -337,4 +348,17 @@ fn validate_video(path: &Path, ffprobe: &Path, ffmpeg: &Path) -> Result<(), Stri
         return Err(diagnostics);
     }
     Ok(())
+}
+
+fn command_output_with_retry(command: &mut Command) -> std::io::Result<Output> {
+    for attempt in 0..3 {
+        match command.output() {
+            Ok(output) => return Ok(output),
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 2 => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
 }

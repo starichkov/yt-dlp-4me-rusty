@@ -220,6 +220,7 @@ fn media_tools_and_scan_report_io_errors() {
     let directory = temp_path("scan-extensions", "dir");
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("ignored.txt"), "not video").unwrap();
+    fs::write(directory.join("extensionless"), "not video").unwrap();
     fs::create_dir(directory.join("nested")).unwrap();
     fs::write(directory.join("nested/clip.mp4"), "nested").unwrap();
     assert!(

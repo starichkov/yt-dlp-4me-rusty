@@ -29,6 +29,23 @@ fn queue_file_set_line_can_edit_and_write() {
 }
 
 #[test]
+fn queue_write_failure_does_not_replace_an_existing_directory() {
+    let source = temp_file("original\n");
+    let target = temp_path("queue-write-failure", "dir");
+    fs::create_dir(&target).unwrap();
+    let marker = target.join("marker");
+    fs::write(&marker, "keep").unwrap();
+
+    let file = MarkdownFile::read(&source).unwrap();
+    assert!(file.write(&target).is_err());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "keep");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+
+    let _ = fs::remove_file(source);
+    let _ = fs::remove_dir_all(target);
+}
+
+#[test]
 fn queue_file_set_line_rejects_out_of_range_indices() {
     let path = temp_file("line\n");
     let mut markdown = MarkdownFile::read(&path).unwrap();

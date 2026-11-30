@@ -3,15 +3,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "{prefix}-{}",
+        "{prefix}-{}-{}-{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        TEMP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed)
     ))
 }
 
@@ -45,8 +50,9 @@ fn fake_media_tools() -> (PathBuf, PathBuf) {
 
 fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
     let temporary = path.with_file_name(format!(
-        ".{}.writing",
-        path.file_name().unwrap().to_string_lossy()
+        ".{}.writing-{}",
+        path.file_name().unwrap().to_string_lossy(),
+        TEMP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::write(&temporary, contents).unwrap();
     use std::os::unix::fs::PermissionsExt;

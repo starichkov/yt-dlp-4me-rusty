@@ -99,6 +99,67 @@ impl DownloadNotifier for NotificationService {
     }
 }
 
+/// Sends notification payloads through an injected operating-system backend.
+///
+/// This adapter keeps event-to-payload mapping independent from the desktop
+/// notification implementation, which makes alternate backends useful for
+/// applications and deterministic tests.
+pub struct BackendNotifier<B> {
+    backend: B,
+}
+
+impl<B> BackendNotifier<B> {
+    /// Creates a notifier backed by `backend`.
+    pub fn new(backend: B) -> Self {
+        Self { backend }
+    }
+
+    /// Borrows the injected backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+}
+
+impl<B> DownloadNotifier for BackendNotifier<B>
+where
+    B: NotificationBackend,
+{
+    fn notify_downloaded(&self, file_name: &str) {
+        self.show(
+            &format!("File successfully downloaded: {file_name}"),
+            SUCCESS_ICON,
+        );
+    }
+
+    fn notify_failed(&self, link: &str) {
+        self.show(&format!("File failed to download: {link}"), FAILURE_ICON);
+    }
+
+    fn notify_verification_failed(&self, file_name: &str) {
+        self.show(
+            &format!("File verification failed: {file_name}"),
+            FAILURE_ICON,
+        );
+    }
+}
+
+impl<B> BackendNotifier<B>
+where
+    B: NotificationBackend,
+{
+    fn show(&self, body: &str, icon: &str) {
+        if let Err(error) = self.backend.show("yt-dlp-4me-rusty", body, icon) {
+            eprintln!("Warning: could not send download notification: {error}");
+        }
+    }
+}
+
+/// A backend that displays a notification through the operating system.
+pub trait NotificationBackend: Send + Sync + 'static {
+    /// Displays one notification using the supplied summary, body, and icon.
+    fn show(&self, summary: &str, body: &str, icon: &str) -> Result<(), String>;
+}
+
 /// Sends notifications through the current operating system's native desktop
 /// notification service.
 #[derive(Clone, Copy, Debug, Default)]
@@ -106,28 +167,29 @@ pub struct NativeNotifier;
 
 impl DownloadNotifier for NativeNotifier {
     fn notify_downloaded(&self, file_name: &str) {
-        let body = format!("File successfully downloaded: {file_name}");
-        show_notification(&body, SUCCESS_ICON);
+        BackendNotifier::new(NativeBackend).notify_downloaded(file_name);
     }
 
     fn notify_failed(&self, link: &str) {
-        let body = format!("File failed to download: {link}");
-        show_notification(&body, FAILURE_ICON);
+        BackendNotifier::new(NativeBackend).notify_failed(link);
     }
 
     fn notify_verification_failed(&self, file_name: &str) {
-        let body = format!("File verification failed: {file_name}");
-        show_notification(&body, FAILURE_ICON);
+        BackendNotifier::new(NativeBackend).notify_verification_failed(file_name);
     }
 }
 
-fn show_notification(body: &str, icon: &str) {
-    if let Err(error) = Notification::new()
-        .summary("yt-dlp-4me-rusty")
-        .body(body)
-        .icon(icon)
-        .show()
-    {
-        eprintln!("Warning: could not send download notification: {error}");
+#[derive(Clone, Copy, Debug, Default)]
+struct NativeBackend;
+
+impl NotificationBackend for NativeBackend {
+    fn show(&self, summary: &str, body: &str, icon: &str) -> Result<(), String> {
+        Notification::new()
+            .summary(summary)
+            .body(body)
+            .icon(icon)
+            .show()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 }

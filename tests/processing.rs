@@ -2,14 +2,15 @@ use std::fs;
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use yt_dlp_4me_rusty::{
-    DEFAULT_FORMAT, DownloadNotifier, Mode, NotificationService, cleanup_queue, download_video,
-    download_video_with_args, download_video_with_format, parse_text, process_queue,
-    process_queue_with_args, process_queue_with_notifier,
+    BackendNotifier, DEFAULT_FORMAT, DownloadNotifier, Mode, NativeNotifier, NotificationBackend,
+    NotificationService, cleanup_queue, download_video, download_video_with_args,
+    download_video_with_format, parse_text, process_queue, process_queue_with_args,
+    process_queue_with_notifier,
 };
 
 #[path = "common/mod.rs"]
@@ -62,6 +63,50 @@ impl DownloadNotifier for EventRecordingNotifier {
     }
 }
 
+struct SuccessOnlyNotifier(Arc<Mutex<Vec<String>>>);
+
+impl DownloadNotifier for SuccessOnlyNotifier {
+    fn notify_downloaded(&self, file_name: &str) {
+        self.0.lock().unwrap().push(file_name.to_owned());
+    }
+}
+
+struct PanicNotifier {
+    ready: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+    done: mpsc::Sender<()>,
+}
+
+#[derive(Default)]
+struct RecordingBackend(Mutex<Vec<(String, String, String)>>);
+
+impl NotificationBackend for RecordingBackend {
+    fn show(&self, summary: &str, body: &str, icon: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((summary.to_owned(), body.to_owned(), icon.to_owned()));
+        Ok(())
+    }
+}
+
+struct FailingBackend;
+
+impl NotificationBackend for FailingBackend {
+    fn show(&self, _summary: &str, _body: &str, _icon: &str) -> Result<(), String> {
+        Err("backend unavailable".into())
+    }
+}
+
+impl DownloadNotifier for PanicNotifier {
+    fn notify_downloaded(&self, _file_name: &str) {
+        self.ready.send(()).unwrap();
+        self.release.recv().unwrap();
+        self.done.send(()).unwrap();
+        panic!("notification worker failed");
+    }
+}
+
 #[test]
 fn notification_service_delivers_queued_events_before_shutdown() {
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -80,6 +125,78 @@ fn notification_service_delivers_queued_events_before_shutdown() {
             "verification-failed:video.mp4",
         ]
     );
+}
+
+#[test]
+fn notification_defaults_ignore_events_without_callbacks() {
+    let downloaded = Arc::new(Mutex::new(Vec::new()));
+    let service = NotificationService::new(SuccessOnlyNotifier(Arc::clone(&downloaded)));
+
+    service.notify_downloaded("video.mp4");
+    service.notify_failed("https://example.com/video");
+    service.notify_verification_failed("video.mp4");
+    service.shutdown().unwrap();
+
+    assert_eq!(downloaded.lock().unwrap().as_slice(), ["video.mp4"]);
+}
+
+#[test]
+fn injected_notification_backend_receives_payloads() {
+    let backend = RecordingBackend::default();
+    let notifier = BackendNotifier::new(backend);
+
+    notifier.notify_downloaded("video.mp4");
+    notifier.notify_failed("https://example.com/video");
+    notifier.notify_verification_failed("video.mp4");
+
+    let events = notifier.backend().0.lock().unwrap();
+    assert_eq!(events[0].0, "yt-dlp-4me-rusty");
+    assert_eq!(events[0].1, "File successfully downloaded: video.mp4");
+    assert_eq!(events[0].2, "emblem-success");
+    assert_eq!(
+        events[1].1,
+        "File failed to download: https://example.com/video"
+    );
+    assert_eq!(events[1].2, "dialog-warning");
+    assert_eq!(events[2].1, "File verification failed: video.mp4");
+}
+
+#[test]
+fn injected_notification_backend_failure_is_handled() {
+    let notifier = BackendNotifier::new(FailingBackend);
+    notifier.notify_downloaded("video.mp4");
+    notifier.notify_failed("https://example.com/video");
+    notifier.notify_verification_failed("video.mp4");
+}
+
+#[test]
+fn notification_service_reports_worker_panics_and_disconnected_channels() {
+    let (ready_sender, ready_receiver) = mpsc::channel();
+    let (release_sender, release_receiver) = mpsc::channel();
+    let (done_sender, done_receiver) = mpsc::channel();
+    let service = NotificationService::new(PanicNotifier {
+        ready: ready_sender,
+        release: release_receiver,
+        done: done_sender,
+    });
+
+    service.notify_downloaded("video.mp4");
+    ready_receiver.recv().unwrap();
+    release_sender.send(()).unwrap();
+    done_receiver.recv().unwrap();
+
+    service.notify_downloaded("after-panic.mp4");
+    service.notify_failed("https://example.com/failed");
+    service.notify_verification_failed("after-panic.mp4");
+    assert!(service.shutdown().is_err());
+}
+
+#[test]
+fn native_notifier_handles_all_event_types() {
+    let notifier = NativeNotifier;
+    notifier.notify_downloaded("video.mp4");
+    notifier.notify_failed("https://example.com/video");
+    notifier.notify_verification_failed("video.mp4");
 }
 
 #[test]
@@ -149,6 +266,39 @@ fn explicit_format_option_overrides_default_format() {
         1
     );
     assert!(args.windows(2).any(|pair| pair == ["--format", "worst"]));
+
+    for path in [queue, arguments, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn compact_format_option_overrides_default_format() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-compact-format-output", "dir");
+    let arguments = temp_path("yt-dlp-compact-format-arguments", "txt");
+    let executable = temp_path("yt-dlp-compact-format", "sh");
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            arguments.display()
+        ),
+    );
+
+    process_queue_with_args(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        &["-fbest".to_owned()],
+    )
+    .unwrap();
+
+    let args = fs::read_to_string(&arguments).unwrap();
+    assert!(args.lines().any(|line| line == "-fbest"));
+    assert!(!args.lines().any(|line| line == DEFAULT_FORMAT));
 
     for path in [queue, arguments, executable] {
         let _ = fs::remove_file(path);
@@ -566,6 +716,41 @@ fn process_queue_notifies_with_a_name_derived_from_urls_without_output_paths() {
     assert_eq!(
         notifier.downloaded.lock().unwrap().as_slice(),
         ["video.mp4", "clip"]
+    );
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_reads_a_filepath_marker_without_a_trailing_newline() {
+    let queue = temp_file("## Not downloaded yet\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-no-newline-output", "dir");
+    let executable = temp_path("yt-dlp-notification-no-newline", "sh");
+    write_executable(
+        &executable,
+        "#!/bin/sh\nprintf '%s' '__yt_dlp_4me_filepath__/video.mp4'\n",
+    );
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
+    };
+
+    process_queue_with_notifier(
+        &queue,
+        &output,
+        Mode::Download,
+        &executable,
+        Some(&notifier),
+    )
+    .unwrap();
+
+    assert_eq!(
+        notifier.downloaded.lock().unwrap().as_slice(),
+        ["video.mp4"]
     );
 
     for path in [queue, executable] {
