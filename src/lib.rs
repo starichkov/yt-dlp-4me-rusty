@@ -280,7 +280,7 @@ pub fn cleanup_queue(path: impl AsRef<Path>) -> std::io::Result<()> {
 /// diagnostics to appear promptly. The executable is supplied by the caller
 /// so tests and applications can select a particular installation.
 pub fn download_video(link: &str, output: &Path, executable: &Path) -> (bool, bool, bool) {
-    download_video_with_format(link, output, executable, None)
+    download_video_with_format_and_args(link, output, executable, None, &[])
 }
 
 /// Runs `yt-dlp` with an optional format selector.
@@ -294,12 +294,42 @@ pub fn download_video_with_format(
     executable: &Path,
     format: Option<&str>,
 ) -> (bool, bool, bool) {
+    download_video_with_format_and_args(link, output, executable, format, &[])
+}
+
+/// Runs `yt-dlp` with arbitrary additional arguments.
+///
+/// The arguments are appended after the wrapper's standard arguments and any
+/// optional format selector, and before the URL. Process-start failures and
+/// non-zero exits are represented by `success == false` rather than returned
+/// as an I/O error.
+pub fn download_video_with_args(
+    link: &str,
+    output: &Path,
+    executable: &Path,
+    yt_dlp_args: &[String],
+) -> (bool, bool, bool) {
+    download_video_with_format_and_args(link, output, executable, None, yt_dlp_args)
+}
+
+/// Runs `yt-dlp` with an optional format selector and arbitrary extra arguments.
+///
+/// The extra arguments are passed unchanged after the wrapper's standard
+/// arguments and any format selector, and before the URL.
+pub fn download_video_with_format_and_args(
+    link: &str,
+    output: &Path,
+    executable: &Path,
+    format: Option<&str>,
+    yt_dlp_args: &[String],
+) -> (bool, bool, bool) {
     println!("\n>>> Starting download: {link}");
     let mut command = Command::new(executable);
     command.args(["--color", "always", "-P"]).arg(output);
     if let Some(format) = format {
         command.args(["-f", format]);
     }
+    command.args(yt_dlp_args);
     command
         .arg(link)
         .stdout(Stdio::piped())
@@ -402,6 +432,20 @@ pub fn process_queue(
     mode: Mode,
     executable: &Path,
 ) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    process_queue_with_args(file, output, mode, executable, &[])
+}
+
+/// Processes queue links while passing additional arguments to `yt-dlp`.
+///
+/// This is equivalent to [`process_queue`] but forwards `yt_dlp_args` to each
+/// downloader invocation unchanged.
+pub fn process_queue_with_args(
+    file: &Path,
+    output: &Path,
+    mode: Mode,
+    executable: &Path,
+    yt_dlp_args: &[String],
+) -> std::io::Result<(Vec<String>, Vec<String>, Vec<String>)> {
     let file = normalize_path(file);
     let source_file = queue_path_for_mode(&file, mode);
     let source = match mode {
@@ -437,7 +481,7 @@ pub fn process_queue(
         }
         let format = (mode == Mode::Redownload).then_some("bv*+ba/b");
         let (success, existing, _gone) =
-            download_video_with_format(&link, output, executable, format);
+            download_video_with_format_and_args(&link, output, executable, format, yt_dlp_args);
         if success {
             if existing {
                 skipped.push(link.clone());

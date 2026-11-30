@@ -19,6 +19,7 @@ A Rust command-line wrapper for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) tha
 - Live `yt-dlp` output and a session summary.
 - Relative paths and `~/` path expansion.
 - Custom `yt-dlp` executable paths.
+- Pass-through of arbitrary `yt-dlp` options and their values.
 - Media integrity checks for MPEG-TS containers and decode errors.
 - In-place stream-copy repair for repairable media files.
 - No Rust runtime dependencies beyond the standard library.
@@ -111,6 +112,19 @@ Use `cargo run --` instead of the installed command when developing:
 ```bash
 cargo run -- videos.md ./downloads
 ```
+
+### Custom `yt-dlp` options
+
+Arguments that are not wrapper options are passed unchanged to `yt-dlp`. This
+allows downloader settings such as throttling detection and HTTP chunking to be
+used directly:
+
+```bash
+yt-dlp-4me-rusty videos.md ./downloads --throttled-rate 1M --http-chunk-size 10M
+```
+
+The wrapper's own options, such as `--verify`, `--retry`, and
+`--yt-dlp-path`, continue to be handled by the wrapper and are not forwarded.
 
 ## Queue formats
 

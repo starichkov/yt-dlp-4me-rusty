@@ -64,19 +64,17 @@ fn run_cli(args: &[&Path]) -> Output {
 }
 
 #[test]
-fn rejects_unknown_options_and_conflicting_modes() {
+fn rejects_conflicting_modes_and_malformed_wrapper_options() {
     let queue = unique_path("yt-dlp-cli-invalid-queue");
     let output = unique_path("yt-dlp-cli-invalid-output");
     fs::write(&queue, "## Not downloaded yet\n").unwrap();
 
     for options in [
-        vec!["--unknown"],
         vec!["--verify", "--retry"],
         vec!["--yt-dlp-path"],
         vec!["--ffprobe-path"],
         vec!["--ffmpeg-path"],
         vec!["--ffprobe-path", "--bad-value"],
-        vec!["unexpected"],
     ] {
         let mut args = vec![queue.as_path(), output.as_path()];
         args.extend(options.iter().map(Path::new));
@@ -85,6 +83,57 @@ fn rejects_unknown_options_and_conflicting_modes() {
     }
 
     let _ = fs::remove_file(queue);
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn forwards_yt_dlp_options_and_values() {
+    let queue = unique_path("yt-dlp-cli-forward-queue");
+    let output = unique_path("yt-dlp-cli-forward-output");
+    let arguments = unique_path("yt-dlp-cli-forward-arguments");
+    let executable = unique_path("yt-dlp-cli-forward-downloader");
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            arguments.display()
+        ),
+    );
+    fs::write(
+        &queue,
+        "## Not downloaded yet\n- https://example.com/video\n",
+    )
+    .unwrap();
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--yt-dlp-path"),
+        &executable,
+        Path::new("--throttled-rate"),
+        Path::new("1M"),
+        Path::new("--http-chunk-size"),
+        Path::new("10M"),
+    ]);
+
+    assert!(result.status.success());
+    let args = fs::read_to_string(&arguments)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        &args[4..8],
+        ["--throttled-rate", "1M", "--http-chunk-size", "10M"]
+    );
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some("https://example.com/video")
+    );
+
+    let _ = fs::remove_file(queue);
+    let _ = fs::remove_file(arguments);
+    let _ = fs::remove_file(executable);
     let _ = fs::remove_dir_all(output);
 }
 

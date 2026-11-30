@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use yt_dlp_4me_rusty::{
     MediaStatus, Mode, RepairStatus, check_videos_with_tools, cleanup_queue, expand_path,
-    process_queue, repair_video_with_status,
+    process_queue_with_args, repair_video_with_status,
 };
 
 struct Config {
@@ -13,6 +13,7 @@ struct Config {
     output: PathBuf,
     mode: Mode,
     executable: PathBuf,
+    yt_dlp_args: Vec<String>,
     check_media: bool,
     repair_media: bool,
     ffprobe: PathBuf,
@@ -40,6 +41,7 @@ fn main() {
         output,
         mode,
         executable,
+        yt_dlp_args,
         check_media,
         repair_media,
         ffprobe,
@@ -66,13 +68,14 @@ fn main() {
         eprintln!("Error reading input file '{}': {e}", args[1]);
         std::process::exit(1);
     }
-    let (ok, bad, skipped) = match process_queue(&input, &output, mode, &executable) {
-        Ok(result) => result,
-        Err(e) => {
-            eprintln!("Error processing input file '{}': {e}", args[1]);
-            std::process::exit(1);
-        }
-    };
+    let (ok, bad, skipped) =
+        match process_queue_with_args(&input, &output, mode, &executable, &yt_dlp_args) {
+            Ok(result) => result,
+            Err(e) => {
+                eprintln!("Error processing input file '{}': {e}", args[1]);
+                std::process::exit(1);
+            }
+        };
     println!(
         "\n========================================\nDOWNLOAD SUMMARY\n========================================\nSuccessfully downloaded: {}\nAlready existed: {}\nFailed: {}\n========================================",
         ok.len(),
@@ -86,14 +89,16 @@ fn main() {
 ///
 /// The first two positional arguments are the queue path and output directory.
 /// Optional flags are parsed left-to-right, and exactly one queue mode may be
-/// selected. Paths beginning with `~/` are expanded before configuration is
-/// returned.
+/// selected. Unrecognized arguments are forwarded to `yt-dlp`, allowing both
+/// options and their values to be supplied. Paths beginning with `~/` are
+/// expanded before configuration is returned.
 fn parse_args(args: &[String]) -> Result<Config, String> {
     if args.len() < 3 {
         return Err("missing required arguments".into());
     }
     let mut mode = None;
     let mut executable = PathBuf::from("yt-dlp");
+    let mut yt_dlp_args = Vec::new();
     let mut check_media = false;
     let mut repair_media = false;
     let mut ffprobe = PathBuf::from("ffprobe");
@@ -109,8 +114,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--yt-dlp-path" => executable = option_path(args, &mut index, "--yt-dlp-path")?,
             "--ffprobe-path" => ffprobe = option_path(args, &mut index, "--ffprobe-path")?,
             "--ffmpeg-path" => ffmpeg = option_path(args, &mut index, "--ffmpeg-path")?,
-            option if option.starts_with('-') => return Err(format!("unknown option '{option}'")),
-            value => return Err(format!("unexpected argument '{value}'")),
+            option if option.starts_with('-') => yt_dlp_args.push(option.to_owned()),
+            value => yt_dlp_args.push(value.to_owned()),
         }
         index += 1;
     }
@@ -119,6 +124,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         output: expand_path(&args[2]),
         mode: mode.unwrap_or(Mode::Download),
         executable,
+        yt_dlp_args,
         check_media,
         repair_media,
         ffprobe,
@@ -153,7 +159,7 @@ fn option_path(args: &[String], index: &mut usize, option: &str) -> Result<PathB
 /// Prints the command syntax to standard error after argument validation fails.
 fn print_usage(program: &str) {
     eprintln!(
-        "Usage: {program} <queue_file.md|queue_file.txt> <output_directory> [--verify|--retry|--redownload|--check-media|--repair-media] [--yt-dlp-path PATH] [--ffprobe-path PATH] [--ffmpeg-path PATH]"
+        "Usage: {program} <queue_file.md|queue_file.txt> <output_directory> [wrapper options] [yt-dlp options...]"
     );
 }
 
