@@ -506,7 +506,8 @@ pub fn process_queue_with_args(
 /// The notifier is optional so applications can reuse the queue processor
 /// without requiring a desktop notification service. Existing files detected
 /// by `yt-dlp` do not trigger a notification, while failed attempts notify
-/// with the source link.
+/// with the source link. Verification failures use the notifier's
+/// verification callback with the downloaded file name.
 pub fn process_queue_with_notifier(
     file: &Path,
     output: &Path,
@@ -592,7 +593,18 @@ pub fn process_queue_with_args_and_notifier(
             bad.push(link.clone());
             apply_queue_moves(&file, source, &[(link.clone(), Section::Failed)])?;
             if let Some(notifier) = notifier {
-                notifier.notify_failed(&link);
+                if mode == Mode::Verify {
+                    let file_name = downloaded_path
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .and_then(|name| name.to_str())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| file_name_from_link(&link));
+                    notifier.notify_verification_failed(&file_name);
+                } else {
+                    notifier.notify_failed(&link);
+                }
             }
         }
     }

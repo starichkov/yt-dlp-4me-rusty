@@ -119,9 +119,11 @@ yt-dlp-4me-rusty videos.md ./downloads --notify
 
 Successful downloads use the standard `emblem-success` icon and say
 `File successfully downloaded: {FILE_NAME}`. Failed downloads use the standard
-`dialog-warning` icon and report the source link. Files that `yt-dlp` reports as
-already present do not trigger a notification. Notifications are queued for a
-dedicated in-process service and drained before the command exits.
+`dialog-warning` icon and report the source link. In `--verify` mode, failed
+verification uses the same warning icon and says
+`File verification failed: {FILE_NAME}`. Files that `yt-dlp` reports as already
+present do not trigger a notification. Notifications are queued for a dedicated
+in-process service and drained before the command exits.
 
 Use `cargo run --` instead of the installed command when developing:
 

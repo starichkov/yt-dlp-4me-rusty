@@ -17,6 +17,7 @@ use common::{companion_path, fake_downloader, temp_file, temp_path, write_execut
 struct RecordingNotifier {
     downloaded: Mutex<Vec<String>>,
     failed: Mutex<Vec<String>>,
+    verification_failed: Mutex<Vec<String>>,
 }
 
 impl DownloadNotifier for RecordingNotifier {
@@ -26,6 +27,13 @@ impl DownloadNotifier for RecordingNotifier {
 
     fn notify_failed(&self, link: &str) {
         self.failed.lock().unwrap().push(link.to_owned());
+    }
+
+    fn notify_verification_failed(&self, file_name: &str) {
+        self.verification_failed
+            .lock()
+            .unwrap()
+            .push(file_name.to_owned());
     }
 }
 
@@ -42,6 +50,13 @@ impl DownloadNotifier for EventRecordingNotifier {
     fn notify_failed(&self, link: &str) {
         self.0.lock().unwrap().push(format!("failed:{link}"));
     }
+
+    fn notify_verification_failed(&self, file_name: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("verification-failed:{file_name}"));
+    }
 }
 
 #[test]
@@ -51,11 +66,16 @@ fn notification_service_delivers_queued_events_before_shutdown() {
 
     service.notify_downloaded("video.mp4");
     service.notify_failed("https://example.com/video");
+    service.notify_verification_failed("video.mp4");
     service.shutdown().unwrap();
 
     assert_eq!(
         events.lock().unwrap().as_slice(),
-        ["downloaded:video.mp4", "failed:https://example.com/video"]
+        [
+            "downloaded:video.mp4",
+            "failed:https://example.com/video",
+            "verification-failed:video.mp4",
+        ]
     );
 }
 
@@ -451,6 +471,7 @@ fn process_queue_notifies_with_the_downloaded_file_name() {
     let notifier = RecordingNotifier {
         downloaded: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
     };
 
     let result = process_queue_with_notifier(
@@ -491,6 +512,7 @@ fn process_queue_keeps_progress_enabled_for_notifications() {
     let notifier = RecordingNotifier {
         downloaded: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
     };
 
     process_queue_with_notifier(
@@ -521,6 +543,7 @@ fn process_queue_does_not_notify_for_existing_downloads() {
     let notifier = RecordingNotifier {
         downloaded: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
     };
 
     process_queue_with_notifier(
@@ -549,6 +572,7 @@ fn process_queue_notifies_for_failed_downloads() {
     let notifier = RecordingNotifier {
         downloaded: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
     };
 
     let result = process_queue_with_notifier(
@@ -566,6 +590,35 @@ fn process_queue_notifies_for_failed_downloads() {
     assert_eq!(
         notifier.failed.lock().unwrap().as_slice(),
         ["https://example.com/video"]
+    );
+
+    for path in [queue, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
+fn process_queue_notifies_for_failed_verification() {
+    let queue = temp_file("## Downloaded\n- https://example.com/video\n");
+    let output = temp_path("yt-dlp-notification-verification-output", "dir");
+    let executable = fake_downloader("verification failed", false);
+    let notifier = RecordingNotifier {
+        downloaded: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        verification_failed: Mutex::new(Vec::new()),
+    };
+
+    let result =
+        process_queue_with_notifier(&queue, &output, Mode::Verify, &executable, Some(&notifier))
+            .unwrap();
+
+    assert!(result.0.is_empty());
+    assert_eq!(result.1, ["https://example.com/video"]);
+    assert!(notifier.failed.lock().unwrap().is_empty());
+    assert_eq!(
+        notifier.verification_failed.lock().unwrap().as_slice(),
+        ["video"]
     );
 
     for path in [queue, executable] {

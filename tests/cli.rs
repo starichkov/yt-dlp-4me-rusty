@@ -437,6 +437,44 @@ fn verify_and_retry_flags_select_the_expected_sections() {
 }
 
 #[test]
+fn verify_notifications_preserve_yt_dlp_output() {
+    let queue = unique_path("yt-dlp-cli-verify-output-queue");
+    let output = unique_path("yt-dlp-cli-verify-output-dir");
+    let arguments = unique_path("yt-dlp-cli-verify-output-arguments");
+    let executable = unique_path("yt-dlp-cli-verify-output-downloader");
+    fs::write(&queue, "## Downloaded\n- https://example.com/video\n").unwrap();
+    write_executable(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' 'yt-dlp stdout'\nprintf '%s\\n' 'yt-dlp stderr' >&2\nexit 1\n",
+            arguments.display()
+        ),
+    );
+
+    let result = run_cli(&[
+        &queue,
+        &output,
+        Path::new("--verify"),
+        Path::new("--notify"),
+        Path::new("--yt-dlp-path"),
+        &executable,
+    ]);
+
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("yt-dlp stdout"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("yt-dlp stderr"));
+    let args = fs::read_to_string(&arguments).unwrap();
+    assert!(args.lines().any(|line| line == "--print"));
+    assert!(args.lines().any(|line| line == "--no-quiet"));
+    assert!(args.lines().any(|line| line == "--progress"));
+
+    for path in [queue, arguments, executable] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+#[test]
 fn verify_can_be_combined_with_media_check_and_repair() {
     let queue = unique_path("yt-dlp-cli-verify-media-queue");
     let output = unique_path("yt-dlp-cli-verify-media-output");

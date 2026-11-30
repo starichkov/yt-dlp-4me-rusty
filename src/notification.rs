@@ -18,11 +18,18 @@ pub trait DownloadNotifier {
     /// The default implementation keeps success-only notifiers compatible
     /// with the failure notification callback.
     fn notify_failed(&self, _link: &str) {}
+
+    /// Sends a notification when verification of a downloaded file fails.
+    ///
+    /// The default implementation keeps download-only notifiers compatible
+    /// with the verification failure callback.
+    fn notify_verification_failed(&self, _file_name: &str) {}
 }
 
 enum NotificationEvent {
     Downloaded(String),
     Failed(String),
+    VerificationFailed(String),
 }
 
 /// Delivers download notifications on a dedicated worker thread.
@@ -49,6 +56,9 @@ impl NotificationService {
                         notifier.notify_downloaded(&file_name);
                     }
                     NotificationEvent::Failed(link) => notifier.notify_failed(&link),
+                    NotificationEvent::VerificationFailed(file_name) => {
+                        notifier.notify_verification_failed(&file_name);
+                    }
                 }
             }
         });
@@ -78,6 +88,15 @@ impl DownloadNotifier for NotificationService {
             eprintln!("Warning: could not queue failed download notification: {error}");
         }
     }
+
+    fn notify_verification_failed(&self, file_name: &str) {
+        if let Err(error) = self
+            .sender
+            .send(NotificationEvent::VerificationFailed(file_name.to_owned()))
+        {
+            eprintln!("Warning: could not queue failed verification notification: {error}");
+        }
+    }
 }
 
 /// Sends notifications through the current operating system's native desktop
@@ -93,6 +112,11 @@ impl DownloadNotifier for NativeNotifier {
 
     fn notify_failed(&self, link: &str) {
         let body = format!("File failed to download: {link}");
+        show_notification(&body, FAILURE_ICON);
+    }
+
+    fn notify_verification_failed(&self, file_name: &str) {
+        let body = format!("File verification failed: {file_name}");
         show_notification(&body, FAILURE_ICON);
     }
 }
