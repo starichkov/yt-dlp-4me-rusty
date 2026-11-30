@@ -184,12 +184,21 @@ struct NativeBackend;
 
 impl NotificationBackend for NativeBackend {
     fn show(&self, summary: &str, body: &str, icon: &str) -> Result<(), String> {
-        Notification::new()
-            .summary(summary)
-            .body(body)
-            .icon(icon)
-            .show()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        map_notification_result(
+            Notification::new()
+                .summary(summary)
+                .body(body)
+                .icon(icon)
+                .show(),
+        )
     }
 }
+
+fn map_notification_result<T, E: ToString>(result: Result<T, E>) -> Result<(), String> {
+    result.map(|_| ()).map_err(|error| error.to_string())
+}
+
+// Keep private native-adapter tests separate while allowing them to exercise this helper.
+#[cfg(test)]
+#[path = "notification_tests.rs"]
+mod tests;

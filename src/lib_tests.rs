@@ -81,3 +81,19 @@ fn file_name_from_link_handles_query_fragments_and_empty_paths() {
     );
     assert_eq!(file_name_from_link(""), "download");
 }
+
+#[test]
+fn downloaded_file_name_prefers_reported_path_and_falls_back_to_link() {
+    let path = PathBuf::from("/output/video.mp4");
+    let empty_path = PathBuf::from("/");
+
+    assert_eq!(
+        downloaded_file_name(Some(&path), "https://example.com/source"),
+        "video.mp4"
+    );
+    assert_eq!(
+        downloaded_file_name(None, "https://example.com/source"),
+        "source"
+    );
+    assert_eq!(downloaded_file_name(Some(&empty_path), ""), "download");
+}

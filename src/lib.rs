@@ -258,12 +258,7 @@ pub fn cleanup_text(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = normalize_path(path.as_ref());
     let file = TextFile::read(&path)?;
     let mut seen = HashSet::new();
-    let lines = file
-        .lines()
-        .iter()
-        .filter(|(_, line)| extract_link(line).is_none_or(|link| seen.insert(link)))
-        .cloned()
-        .collect();
+    let lines = unique_text_lines(&file, &mut seen);
     write_text_lines(&path, lines)
 }
 
@@ -602,13 +597,7 @@ pub fn process_queue_with_args_and_notifier(
                 apply_queue_moves(&file, source, &[(link.clone(), Section::Downloaded)])?;
             }
             if !existing && let Some(notifier) = notifier {
-                let file_name = downloaded_path
-                    .as_deref()
-                    .and_then(Path::file_name)
-                    .and_then(|name| name.to_str())
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| file_name_from_link(&link));
+                let file_name = downloaded_file_name(downloaded_path.as_deref(), &link);
                 notifier.notify_downloaded(&file_name);
             }
         } else {
@@ -616,13 +605,7 @@ pub fn process_queue_with_args_and_notifier(
             apply_queue_moves(&file, source, &[(link.clone(), Section::Failed)])?;
             if let Some(notifier) = notifier {
                 if mode == Mode::Verify {
-                    let file_name = downloaded_path
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .and_then(|name| name.to_str())
-                        .filter(|name| !name.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| file_name_from_link(&link));
+                    let file_name = downloaded_file_name(downloaded_path.as_deref(), &link);
                     notifier.notify_verification_failed(&file_name);
                 } else {
                     notifier.notify_failed(&link);
@@ -631,6 +614,16 @@ pub fn process_queue_with_args_and_notifier(
         }
     }
     Ok((ok, bad, skipped))
+}
+
+/// Uses the reported output filename, falling back to the source link.
+fn downloaded_file_name(downloaded_path: Option<&Path>, link: &str) -> String {
+    downloaded_path
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| file_name_from_link(link))
 }
 
 /// Uses the final URL path segment when yt-dlp did not report an output path.
@@ -751,15 +744,19 @@ fn cleanup_text_states(path: &Path) -> std::io::Result<()> {
             continue;
         }
         let file = TextFile::read(&state_path)?;
-        let lines = file
-            .lines()
-            .iter()
-            .filter(|(_, line)| extract_link(line).is_none_or(|link| seen.insert(link)))
-            .cloned()
-            .collect();
+        let lines = unique_text_lines(&file, &mut seen);
         write_text_lines(&state_path, lines)?;
     }
     Ok(())
+}
+
+/// Keeps non-link lines and the first occurrence of each link in a text queue.
+fn unique_text_lines(file: &TextFile, seen: &mut HashSet<String>) -> Vec<(Section, String)> {
+    file.lines()
+        .iter()
+        .filter(|(_, line)| extract_link(line).is_none_or(|link| seen.insert(link)))
+        .cloned()
+        .collect()
 }
 
 /// Reads either Markdown or text input behind the [`QueueFile`] trait object.

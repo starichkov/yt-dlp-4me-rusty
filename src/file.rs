@@ -91,11 +91,7 @@ impl QueueFile for MarkdownFile {
     }
 
     fn set_line(&mut self, index: usize, line: String) -> bool {
-        let Some((_, current)) = self.lines.get_mut(index) else {
-            return false;
-        };
-        *current = line;
-        true
+        set_line(&mut self.lines, index, line)
     }
 }
 
@@ -137,12 +133,16 @@ impl QueueFile for TextFile {
     }
 
     fn set_line(&mut self, index: usize, line: String) -> bool {
-        let Some((_, current)) = self.lines.get_mut(index) else {
-            return false;
-        };
-        *current = line;
-        true
+        set_line(&mut self.lines, index, line)
     }
+}
+
+fn set_line(lines: &mut [(Section, String)], index: usize, line: String) -> bool {
+    let Some((_, current)) = lines.get_mut(index) else {
+        return false;
+    };
+    *current = line;
+    true
 }
 
 /// Reads a queue file after expanding a leading `~/` path.
