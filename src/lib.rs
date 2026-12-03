@@ -443,7 +443,10 @@ fn stream_output<R: Read>(mut reader: R, is_stderr: bool) -> StreamOutput {
         }
         let keep = 32;
         if trailing.len() > keep {
-            let start = trailing.len() - keep;
+            let mut start = trailing.len() - keep;
+            while !trailing.is_char_boundary(start) {
+                start += 1;
+            }
             trailing.drain(..start);
         }
     }

@@ -3,6 +3,17 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[test]
+fn stream_output_keeps_utf8_trailing_window_boundaries() {
+    let output = format!("{}a", "é".repeat(16));
+
+    let result = stream_output(std::io::Cursor::new(output), false);
+
+    assert!(!result.already);
+    assert!(!result.gone);
+    assert!(result.path.is_none());
+}
+
 fn temp_path(suffix: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "yt-dlp-4me-lib-{}-{suffix}",
